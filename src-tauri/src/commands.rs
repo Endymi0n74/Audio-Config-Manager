@@ -7,7 +7,7 @@
 use crate::app_routing::{self, AppPreviewRow, AppSessionRow, DeviceList, DeviceOverview, Flow};
 use crate::profiles::{self, ProfileEntry};
 use crate::ps::{self, PreviewInfo, RestoreInfo};
-use crate::settings::{self, Settings, ERR_CONFIG_DIR, ERR_PROFILE_PATH};
+use crate::settings::{self, Settings, ERR_PROFILE_PATH};
 use chrono::Local;
 use serde::Serialize;
 use serde_json::Value;
@@ -128,7 +128,7 @@ fn ready() -> Result<(Settings, PathBuf), String> {
 fn run_export(script: &Path, destination: &Path) -> Result<usize, String> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("{ERR_CONFIG_DIR} : {e}"))?;
+            .map_err(|e| format!("{ERR_PROFILE_PATH} : {e}"))?;
     }
     let value = ps::run_script(script, "export", Some(destination))?;
     if !value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -224,7 +224,6 @@ pub async fn save_profile(app: tauri::AppHandle) -> Result<SaveProfileResult, St
     }
 
     let (_, script) = ready()?;
-    let script = script.clone();
     let path_for_task = path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let routed_apps = run_export(&script, &path_for_task)?;
@@ -330,7 +329,6 @@ pub async fn preview_profile(path: String) -> Result<PreviewResult, String> {
         return Err("Le profil n'existe plus".to_string());
     }
     let (_, script) = ready()?;
-    let script = script.clone();
     let has_apps = profile_has_applications(&profile_path);
     let profile_path2 = profile_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -382,7 +380,6 @@ pub async fn restore_profile(
         None
     };
 
-    let script = script.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<RestoreProfileResult, String> {
         if let Some(backup) = &backup {
             run_export(&script, backup)?;
@@ -453,7 +450,10 @@ fn is_valid_profile(path: &Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
-    match serde_json::from_str::<Value>(&raw) {
+    // Les profils exportés par PowerShell 5.1 commencent par un BOM UTF-8 :
+    // sans le retirer, serde_json refuse un profil parfaitement valide.
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    match serde_json::from_str::<Value>(raw) {
         Ok(Value::Object(map)) => map.contains_key("Metadata"),
         _ => false,
     }
@@ -601,6 +601,18 @@ mod tests {
 
         let missing = dir.join("missing.json");
         assert!(!is_valid_profile(&missing));
+    }
+
+    #[test]
+    fn valid_profile_with_utf8_bom_detected() {
+        let dir = profiles::temp_dir("acm-cmd");
+        let bom = dir.join("bom.json");
+        std::fs::write(
+            &bom,
+            "\u{feff}{\"Metadata\":{\"Version\":\"3.1\"}}",
+        )
+        .unwrap();
+        assert!(is_valid_profile(&bom));
     }
 
     #[test]

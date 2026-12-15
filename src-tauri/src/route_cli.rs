@@ -310,13 +310,15 @@ fn resolve_device(query: &str, flow: Flow, devices: &[(String, String)]) -> Resu
         .collect();
     match partial.len() {
         1 => Ok(Some(partial[0].0.clone())),
-        0 => Err(format!(
-            "Aucun périphérique de sortie correspondant à « {query} ». Utilisez « route devices {} ».",
-            match flow {
-                Flow::Output => "output",
-                Flow::Input => "input",
-            }
-        )),
+        0 => {
+            let (label, command) = match flow {
+                Flow::Output => ("de sortie", "output"),
+                Flow::Input => ("d'entrée", "input"),
+            };
+            Err(format!(
+                "Aucun périphérique {label} correspondant à « {query} ». Utilisez « route devices {command} »."
+            ))
+        }
         _ => Err(format!(
             "Plusieurs périphériques correspondent à « {query} » : {}",
             partial
@@ -481,7 +483,10 @@ mod tests {
         assert_eq!(resolve_device("casque usb", Flow::Output, &devices).unwrap(), Some(devices[0].0.clone()));
         // Sous-chaîne unique.
         assert_eq!(resolve_device("voicemeeter in 2", Flow::Output, &devices).unwrap(), Some(devices[1].0.clone()));
-        // Inconnu → erreur.
-        assert!(resolve_device("inexistant", Flow::Output, &devices).is_err());
+        // Inconnu → erreur, avec le libellé du flux demandé.
+        let err = resolve_device("inexistant", Flow::Output, &devices).unwrap_err();
+        assert!(err.contains("périphérique de sortie"), "{err}");
+        let err = resolve_device("inexistant", Flow::Input, &devices).unwrap_err();
+        assert!(err.contains("périphérique d'entrée"), "{err}");
     }
 }

@@ -6,7 +6,7 @@
 //! `logging::warn` conserve ces avertissements ailleurs : une ligne
 //! horodatée est écrite dans `%APPDATA%\Audio Config Manager\debug.log`,
 //! et re-émise sur stderr quand une console existe (par ex. la CLI de
-//! débogage `route.exe`, qui garde sa console).
+//! débogage `route`, qui rattache sa console).
 
 use std::fs::OpenOptions;
 use std::io::Write;

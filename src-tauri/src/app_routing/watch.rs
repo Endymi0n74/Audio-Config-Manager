@@ -170,13 +170,22 @@ extern "system" fn add_ref(this: *mut c_void) -> u32 {
 extern "system" fn release(this: *mut c_void) -> u32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Objet statique : on borne le compteur sans jamais libérer.
-        client_of(this)
-            .refcount
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(1))
-            })
-            .unwrap_or(0)
-            .saturating_sub(1)
+        // Boucle CAS manuelle : `fetch_update` est déprécié et remplacé par
+        // `try_update` seulement sur les Rust récents (MSRV 1.75).
+        let counter = &client_of(this).refcount;
+        let mut current = counter.load(Ordering::Relaxed);
+        loop {
+            let next = current.saturating_sub(1);
+            match counter.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(actual) => current = actual,
+            }
+        }
     }))
     .unwrap_or(0)
 }

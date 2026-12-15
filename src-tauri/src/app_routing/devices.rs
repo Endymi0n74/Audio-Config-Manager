@@ -82,6 +82,16 @@ pub(super) fn device_enumerator() -> Result<ComRef, String> {
 /// (périphérique débranché entre-temps, par ex.).
 pub(super) fn enum_devices(flow: Flow, state_mask: u32) -> Result<Option<ComRef>, String> {
     let enumerator = device_enumerator()?;
+    enum_devices_with(&enumerator, flow, state_mask)
+}
+
+/// Variante qui réutilise un énumérateur déjà créé (évite un
+/// `CoCreateInstance` par énumération dans la vue d'ensemble).
+pub(super) fn enum_devices_with(
+    enumerator: &ComRef,
+    flow: Flow,
+    state_mask: u32,
+) -> Result<Option<ComRef>, String> {
     let mut devices_ptr = std::ptr::null_mut();
     // SAFETY : énumération des périphériques du flux selon le masque d'état.
     let enum_fn: EnumAudioEndpointsFn =
@@ -354,8 +364,8 @@ fn default_device_info_noinit(enumerator: &ComRef, flow: Flow) -> Option<Default
 /// Nombre de périphériques actifs d'un flux (`EnumAudioEndpoints`, masque
 /// DEVICE_STATE_ACTIVE) — même comptage que l'ancien
 /// `Get-AudioDevice -List`, mesuré identique sur cette machine (13/11).
-fn active_device_count(flow: Flow) -> u32 {
-    enum_devices(flow, DEVICE_STATE_ACTIVE)
+fn active_device_count(enumerator: &ComRef, flow: Flow) -> u32 {
+    enum_devices_with(enumerator, flow, DEVICE_STATE_ACTIVE)
         .ok()
         .flatten()
         .map(|devices| collection_count(&devices))
@@ -372,8 +382,8 @@ fn overview_noinit() -> Result<DeviceOverview, String> {
     // (l'interface affiche alors son badge « Indisponible »).
     let enumerator = device_enumerator()?;
     Ok(DeviceOverview {
-        playback_count: active_device_count(Flow::Output),
-        recording_count: active_device_count(Flow::Input),
+        playback_count: active_device_count(&enumerator, Flow::Output),
+        recording_count: active_device_count(&enumerator, Flow::Input),
         default_playback: default_device_info_noinit(&enumerator, Flow::Output),
         default_recording: default_device_info_noinit(&enumerator, Flow::Input),
     })

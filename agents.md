@@ -4,28 +4,27 @@ How to actually work on this repo without breaking things. Project knowledge liv
 
 ## Scope & working directory
 
-- **Work only inside `D:\Codex\Audio Manager Windows`** — the user forbids going outside it. Treat everything else on the machine as read-only.
+- **Work only inside this repository** — the user forbids going outside it. Treat everything else on the machine as read-only.
 - The app is Windows-only. All terminal commands below use **bash (Git Bash)** — POSIX syntax (`mv`/`rm`), not `move`/`del`.
 
 ## Build / test / deploy loop
 
 ```bash
 # Rust tests (app binary incl. the route CLI module, plus fakeaudio):
-cd "Audio Manager Windows/src-tauri" && cargo test
+cd src-tauri && cargo test
 
 # Frontend syntax check:
-cd "Audio Manager Windows" && node --check src/main.js
+node --check src/main.js
 
 # Release build of the app (main exe only — fakeaudio is built separately, below):
-cd "Audio Manager Windows" && npm run tauri build
+npm run tauri build
 
 # Test helper build (needed before the E2E tests):
-cd "Audio Manager Windows/src-tauri" && cargo build --release --bin fakeaudio
+cd src-tauri && cargo build --release --bin fakeaudio
 
 # Deploy (no installer — bundle.targets is []): dist/ ships ONLY the main exe —
-# the route CLI is a subcommand of it, and fakeaudio.exe (plus the legacy
-# route.exe) are dev/test helpers that STAY in target/release/. Never copy them
-# into dist/.
+# the route CLI is a subcommand of it, and fakeaudio.exe is a dev/test helper
+# that STAYS in target/release/. Never copy it into dist/.
 cp -f "src-tauri/target/release/audio-config-manager.exe" "dist/Audio Config Manager.exe"
 
 # Full release = ONE command (PowerShell): .\build-release.ps1 — stops running
@@ -82,7 +81,7 @@ There is **no `ws` npm lib** installed, but Node ≥ 21 ships a **global `WebSoc
 # 1. Launch the app detached with a debug port (use a unique port each run, e.g. 9229):
 #    put this in launch_debug.ps1:
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9229"
-Start-Process -FilePath "D:\Codex\Audio Manager Windows\dist\Audio Config Manager.exe"
+Start-Process -FilePath ".\dist\Audio Config Manager.exe"
 
 # 2. In an .mjs probe:
 const list = await (await fetch("http://127.0.0.1:9229/json")).json();

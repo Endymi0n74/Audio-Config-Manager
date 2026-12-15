@@ -63,14 +63,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script> \
 - `restore` — applique les périphériques par défaut puis les volumes de
   tous les périphériques du profil ; renvoie `applied` et `missing`.
 
-L'action `overview` du script est **morte** (l'action existe encore dans
-le `.ps1`, mais plus aucune commande Rust ne l'appelle).
+L'action `overview` du script a été supprimée : la vue d'ensemble est
+lue directement en COM par `app_routing::overview_devices`.
 
 `ps.rs` gère le délai d'exécution (60 s, 10 min pour l'installation du
 module), la capture stdout/stderr sans deadlock (lecture en threads) et
 l'analyse de la réponse JSON. Les messages d'erreur reprennent ceux de
 l'original : « PowerShell indisponible », « Réponse audio invalide »,
 « Le module AudioDeviceCmdlets n'est pas installé », etc.
+
+Les actions du script sont `export`, `preview` et `restore` uniquement.
 
 ## Routage par application (`app_routing/`)
 

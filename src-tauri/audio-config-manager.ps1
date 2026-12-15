@@ -7,18 +7,6 @@ function Get-DefaultDevice([string]$Kind) {
   try { if ($Kind -eq 'Playback') { return Get-AudioDevice -Playback } else { return Get-AudioDevice -Recording } }
   catch { return $null }
 }
-function Overview {
-  if (-not (Module-Ready)) { @{moduleAvailable=$false;playbackCount=0;recordingCount=0;defaultPlayback=$null;defaultRecording=$null} | ConvertTo-Json -Depth 6 -Compress; return }
-  Import-Module AudioDeviceCmdlets
-  $all = @(Get-AudioDevice -List)
-  $p = @($all | Where-Object Type -eq 'Playback')
-  $r = @($all | Where-Object Type -eq 'Recording')
-  $dp = Get-DefaultDevice 'Playback'
-  $dr = Get-DefaultDevice 'Recording'
-  $dpj = if ($dp) { @{ID=$dp.ID;Name=$dp.Name;Volume=$dp.Volume} } else { $null }
-  $drj = if ($dr) { @{ID=$dr.ID;Name=$dr.Name;Volume=$dr.Volume} } else { $null }
-  @{moduleAvailable=$true;playbackCount=$p.Count;recordingCount=$r.Count;defaultPlayback=$dpj;defaultRecording=$drj} | ConvertTo-Json -Depth 6 -Compress
-}
 function Export-Profile {
   if (-not (Module-Ready)) { throw "Le module AudioDeviceCmdlets n’est pas installé." }
   Import-Module AudioDeviceCmdlets
@@ -53,4 +41,4 @@ function Restore-Profile {
   foreach($saved in @($config.PlaybackDevices)+@($config.RecordingDevices)){ $d=Find-Device $all $saved; if($d -and $null -ne $saved.Volume){try{Set-AudioDevice -ID $d.ID -Volume $saved.Volume;$applied++}catch{}} }
   @{ok=$true;applied=$applied;missing=$missing;message="$applied réglage(s) appliqué(s)"} | ConvertTo-Json -Depth 5 -Compress
 }
-switch($Action){'overview'{Overview};'export'{Export-Profile};'preview'{Preview-Profile};'restore'{Restore-Profile};default{throw 'Action inconnue'}}
+switch($Action){'export'{Export-Profile};'preview'{Preview-Profile};'restore'{Restore-Profile};default{throw 'Action inconnue'}}

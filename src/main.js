@@ -128,6 +128,11 @@ navItems.forEach((item) => {
   item.addEventListener("click", () => switchView(item.dataset.view));
 });
 
+const EMPTY_PROFILES_TEXT =
+  "Aucun profil dans ce dossier. Créez le premier avec « Nouveau profil ».";
+const EMPTY_APPS_TEXT =
+  "Aucune application audio active pour le moment. Lancez un lecteur, un jeu ou un navigateur qui joue du son, puis actualisez.";
+
 function formatSize(bytes) {
   if (bytes < 1024) return `${bytes} o`;
   return `${(bytes / 1024).toFixed(1)} Ko`;
@@ -282,8 +287,8 @@ async function loadAppSessions() {
     appsStructureSignature = null;
     list.innerHTML = "";
     banner.classList.add("hidden");
-    empty.classList.remove("hidden");
     empty.textContent = String(err);
+    empty.classList.remove("hidden");
     return;
   }
   // Rafraîchissement sans churn : si rien n'a changé (processus, lecture en
@@ -318,6 +323,7 @@ async function loadAppSessions() {
     return;
   }
   if (!result.sessions.length) {
+    empty.textContent = EMPTY_APPS_TEXT;
     empty.classList.remove("hidden");
     return;
   }
@@ -454,6 +460,7 @@ async function loadProfiles() {
       countEl.classList.add("value-empty");
     }
     if (!result.profiles.length) {
+      must("profiles-empty").textContent = EMPTY_PROFILES_TEXT;
       must("profiles-empty").classList.remove("hidden");
       return;
     }
@@ -489,8 +496,8 @@ async function loadProfiles() {
       list.appendChild(item);
     }
   } catch (err) {
-    must("profiles-empty").classList.remove("hidden");
     must("profiles-empty").textContent = String(err);
+    must("profiles-empty").classList.remove("hidden");
   }
 }
 

@@ -62,7 +62,7 @@ fn default_profiles_folder() -> Option<String> {
 }
 
 /// Charge les paramètres, en créant le fichier avec les valeurs par défaut
-/// s'il n'existe pas (ou est illisible).
+/// s'il n'existe pas.
 pub fn load() -> Result<Settings, String> {
     let dir = config_dir()?;
     let path = dir.join(SETTINGS_FILE);

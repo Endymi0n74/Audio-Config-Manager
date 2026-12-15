@@ -95,7 +95,7 @@ Microsoft est requis (présent par défaut sur Windows 10/11).
 
 ```powershell
 npm run check     # syntaxe du frontend (node --check)
-npm run test      # cargo test : 32 tests, 2 ignorés (matériel, --ignored)
+npm run test      # cargo test : 41 tests, 2 ignorés (matériel, --ignored)
 npm run clippy    # clippy --all-targets -- -D warnings (requis par la CI)
 npm run e2e       # vue Applications via CDP (nécessite fakeaudio compilé)
 ```

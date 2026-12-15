@@ -139,8 +139,9 @@ fn process_exe(pid: u32) -> Option<String> {
     Some(text)
 }
 
-/// Instantané des processus en cours (nom du module + chemin d'exécutable).
-fn running_processes() -> Vec<ProcInfo> {
+/// Instantané léger des processus en cours : PID + nom du module, sans
+/// ouvrir chaque processus (aucun `OpenProcess`, coût minime).
+fn process_snapshot() -> Vec<ProcInfo> {
     // SAFETY : instantané des processus système.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot.is_null() {
@@ -159,13 +160,25 @@ fn running_processes() -> Vec<ProcInfo> {
             .position(|&c| c == 0)
             .unwrap_or(entry.sz_exe_file.len());
         let name = String::from_utf16_lossy(&entry.sz_exe_file[..end]);
-        let exe = if pid > 0 { process_exe(pid) } else { None };
-        procs.push(ProcInfo { pid, name, exe });
+        procs.push(ProcInfo { pid, name, exe: None });
         // SAFETY : entrée suivante.
         ok = unsafe { Process32NextW(snapshot, &mut entry) };
     }
     unsafe {
         CloseHandle(snapshot);
+    }
+    procs
+}
+
+/// Instantané complet : PID + nom + chemin d'exécutable de chaque processus.
+/// Réservé aux opérations ponctuelles (aperçu/restauration) ; les chemins
+/// chauds (`app_sessions`) utilisent `process_snapshot` + `process_exe` ciblé.
+fn running_processes() -> Vec<ProcInfo> {
+    let mut procs = process_snapshot();
+    for proc in &mut procs {
+        if proc.pid > 0 {
+            proc.exe = process_exe(proc.pid);
+        }
     }
     procs
 }
@@ -240,8 +253,11 @@ pub(crate) fn export_app_routes(
     let playback = playback_devices.to_vec();
     let recording = recording_devices.to_vec();
     with_apartment(move || {
-        let procs = running_processes();
-        let proc_info = |pid: u32| procs.iter().find(|p| p.pid == pid).cloned();
+        let procs = process_snapshot();
+        let proc_by_pid: std::collections::HashMap<u32, &ProcInfo> =
+            procs.iter().map(|p| (p.pid, p)).collect();
+        let mut exe_cache: std::collections::HashMap<u32, Option<String>> =
+            std::collections::HashMap::new();
 
         let mut records: Vec<(String, String, ApplicationEntry)> = Vec::new();
         let policy = match PolicyConfig::activate() {
@@ -259,7 +275,7 @@ pub(crate) fn export_app_routes(
                 }
             };
             for pid in pids {
-                let Some(info) = proc_info(pid) else { continue };
+                let Some(info) = proc_by_pid.get(&pid) else { continue };
                 let route = match policy.get(pid, flow) {
                     Ok(route) => route,
                     Err(e) => {
@@ -270,12 +286,15 @@ pub(crate) fn export_app_routes(
                 let Some(device_id) = route else {
                     continue; // pas de route personnalisée → périphérique système
                 };
+                let exe = exe_cache
+                    .entry(pid)
+                    .or_insert_with(|| process_exe(pid))
+                    .clone();
                 let identity = (
-                    info.exe.clone().unwrap_or_default().to_lowercase(),
+                    exe.clone().unwrap_or_default().to_lowercase(),
                     info.name.to_lowercase(),
                 );
-                let index =
-                    record_index(&mut records, &identity, info.name.clone(), info.exe.clone());
+                let index = record_index(&mut records, &identity, info.name.clone(), exe);
                 let target = RouteTarget {
                     device_name: device_name(&devices, &device_id),
                     device_id,
@@ -512,8 +531,9 @@ pub fn list_active_app_routes(
     let playback = playback_devices.to_vec();
     let recording = recording_devices.to_vec();
     with_apartment(move || {
-        let procs = running_processes();
-        let proc_info = |pid: u32| procs.iter().find(|p| p.pid == pid).cloned();
+        let procs = process_snapshot();
+        let proc_by_pid: std::collections::HashMap<u32, &ProcInfo> =
+            procs.iter().map(|p| (p.pid, p)).collect();
 
         let policy = match PolicyConfig::activate() {
             Ok(policy) => policy,
@@ -526,9 +546,10 @@ pub fn list_active_app_routes(
         let output_entries = list_sessions_noinit(Flow::Output).unwrap_or_default();
         let input_entries = list_sessions_noinit(Flow::Input).unwrap_or_default();
         let mut pids: Vec<u32> = Vec::new();
+        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
         let mut playing_map: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
         for (pid, playing) in output_entries.into_iter().chain(input_entries) {
-            if !pids.contains(&pid) {
+            if seen.insert(pid) {
                 pids.push(pid);
             }
             let entry = playing_map.entry(pid).or_insert(false);
@@ -537,7 +558,8 @@ pub fn list_active_app_routes(
 
         let mut sessions = Vec::new();
         for pid in pids {
-            let Some(info) = proc_info(pid) else { continue };
+            let Some(info) = proc_by_pid.get(&pid) else { continue };
+            let exe = process_exe(pid);
             let route = |flow: Flow| -> Option<RouteTarget> {
                 match policy.get(pid, flow) {
                     Ok(Some(device_id)) => {
@@ -554,8 +576,8 @@ pub fn list_active_app_routes(
             sessions.push(AppSessionRow {
                 pid,
                 process_name: info.name.clone(),
-                executable_path: info.exe.clone(),
-                playing: *playing_map.get(&pid).unwrap_or(&false),
+                executable_path: exe,
+                playing: playing_map.get(&pid).copied().unwrap_or(false),
                 output: route(Flow::Output),
                 input: route(Flow::Input),
             });
