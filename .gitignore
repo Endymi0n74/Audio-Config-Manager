@@ -1,7 +1,9 @@
-# Rust / Tauri
+# Outillage local de l'agent
+.freebuff/
+
+# Dépendances et artefacts de build
 node_modules/
 src-tauri/target/
-src-tauri/gen/schemas/
-
-# Livrable local (publié via Releases GitHub, non versionné)
-dist/
+src-tauri/gen/
+dist/
+*.log
