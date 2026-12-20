@@ -1,34 +1,26 @@
-﻿# ============================================================
+# ============================================================
 # Audio Config Manager — build release (une seule commande)
 #
 #   .\build-release.ps1
 #
-# Étapes (l'ordre est important — voir « Piège » plus bas) :
+# Étapes :
 #   0. Arrête l'application et fakeaudio.exe s'ils tournent (évite
-#      l'échec de copie sur exe verrouillé et les processus zombies ;
-#      avertissement dédié si un test E2E tournait).
+#      l'échec de copie sur exe verrouillé et les processus zombies).
 #   1. `cargo build --release --bin fakeaudio` → compile le binaire
 #      compagnon de test (sans toucher à l'exe principal).
-#   2. `npm run tauri build` → compile le binaire PRINCIPAL en release
-#      via le CLI Tauri. C'est lui qui active le feature
-#      `custom-protocol` de Tauri, indispensable pour EMBARQUER le
-#      frontend `src/` dans l'exécutable.
+#   2. `cargo build --release --bin audio-config-manager` → compile
+#      l'application native (egui, 100 % Rust, aucun frontend web).
 #   3. Copie l'exe principal livré dans `dist/` (seul binaire à
-#      distribuer : route.exe et fakeaudio.exe restent des outils de dev
-#      dans `target/release/`, où les tests E2E les attendent).
+#      distribuer : fakeaudio.exe reste un outil de dev dans
+#      `target/release/`).
 #   4. Vérifications : signature PE valide + subsystem = GUI (2) sur
-#      l'exe final, et frontend embarqué via le test Rust d'intégration
-#      `frontend_is_embedded_via_custom_protocol` (aucune fenêtre de
-#      terminal, aucun écran ERR_CONNECTION_REFUSED).
-#
-# PIÈGE : ne jamais recompiler l'exe principal SANS `custom-protocol`
-# (ex. `cargo build --release --bins` après l'étape 2) — l'exe tenterait de
-# charger le serveur de dev (ERR_CONNECTION_REFUSED). Le test Rust garde
-# l'anti-régression.
+#      l'exe final (aucune fenêtre de terminal au lancement) et tests
+#      Rust (`cargo test`, dont le test d'interface matérielle ignoré
+#      par défaut).
 #
 # Résultat : `dist\Audio Config Manager.exe`, prêt à être copié/distribué
 # (la CLI `route` est une sous-commande de l'exe principal ; fakeaudio.exe
-# reste dans `target\release\` pour les tests).
+# reste dans `target\release\`).
 # ============================================================
 $ErrorActionPreference = 'Stop'
 
@@ -53,12 +45,11 @@ if ($appProcs.Count -gt 0) {
     Write-Host '   aucune instance de l''application en cours' -ForegroundColor Green
 }
 
-# fakeaudio.exe (helper de test E2E) : s'il tourne, sa copie dans dist/
-# echouerait (fichier verrouille). Arret avec avertissement dedie : un test
-# E2E en cours serait interrompu.
+# fakeaudio.exe (helper de test) : s'il tourne, sa copie échouerait
+# (fichier verrouillé). Arrêt avec avertissement dédié.
 $fakeProcs = @(Get-Process -Name 'fakeaudio' -ErrorAction SilentlyContinue)
 if ($fakeProcs.Count -gt 0) {
-    Write-Host '   AVERTISSEMENT : fakeaudio.exe tournait (test E2E eventuellement interrompu) - arret pour pouvoir remplacer l''exe' -ForegroundColor Yellow
+    Write-Host '   AVERTISSEMENT : fakeaudio.exe tournait - arret pour pouvoir remplacer l''exe' -ForegroundColor Yellow
     foreach ($p in $fakeProcs) {
         Write-Host ("      arret du PID {0} ({1})" -f $p.Id, $p.ProcessName) -ForegroundColor Yellow
     }
@@ -78,11 +69,11 @@ try {
 }
 
 Write-Host ''
-Write-Host '==> 2/5 Build Tauri (release, frontend embarque)' -ForegroundColor Cyan
-Push-Location $root
+Write-Host '==> 2/5 Build de l''application native (release, egui)' -ForegroundColor Cyan
+Push-Location (Join-Path $root 'src-tauri')
 try {
-    npm run tauri build
-    if ($LASTEXITCODE -ne 0) { throw "npm run tauri build a echoue (code $LASTEXITCODE)" }
+    cargo build --release --bin audio-config-manager
+    if ($LASTEXITCODE -ne 0) { throw "cargo build (audio-config-manager) a echoue (code $LASTEXITCODE)" }
 } finally {
     Pop-Location
 }
@@ -111,7 +102,7 @@ foreach ($legacy in @('route.exe', 'fakeaudio.exe')) {
 }
 
 Write-Host ''
-Write-Host '==> 4/5 Verifications (signature PE + GUI + frontend embarque)' -ForegroundColor Cyan
+Write-Host '==> 4/5 Verifications (signature PE + GUI + tests Rust)' -ForegroundColor Cyan
 $exe = Join-Path $dist 'Audio Config Manager.exe'
 $bytes = [System.IO.File]::ReadAllBytes($exe)
 
@@ -146,20 +137,19 @@ function Assert-ValidPeGui {
 $null = Assert-ValidPeGui -Bytes $bytes
 Write-Host '   signature PE valide + subsystem = 2 (GUI) - aucun terminal au lancement' -ForegroundColor Green
 
-# 4b. Frontend embarque : test Rust d'integration (anti-regression
-#     ERR_CONNECTION_REFUSED). Il echoue si le feature `custom-protocol`
-#     disparait de Cargo.toml ou si le frontend (src/) est absent/vide.
-Write-Host '   test Rust : frontend_is_embedded_via_custom_protocol' -ForegroundColor Cyan
+# 4b. Tests Rust (logique, formats de profils, CLI ; les tests materiels
+#     restent ignores par defaut).
+Write-Host '   tests Rust (cargo test)' -ForegroundColor Cyan
 Push-Location (Join-Path $root 'src-tauri')
 try {
-    cargo test --bin audio-config-manager frontend_is_embedded_via_custom_protocol
+    cargo test --quiet
     if ($LASTEXITCODE -ne 0) {
-        throw "Test frontend_is_embedded_via_custom_protocol ECHOUE (code $LASTEXITCODE) : custom-protocol absent ou frontend non embarque."
+        throw "cargo test ECHOUE (code $LASTEXITCODE)"
     }
 } finally {
     Pop-Location
 }
-Write-Host '   frontend embarque (custom-protocol) - pas de ERR_CONNECTION_REFUSED' -ForegroundColor Green
+Write-Host '   tests Rust verts' -ForegroundColor Green
 
 Write-Host ''
 Write-Host 'OK : release prete dans dist/' -ForegroundColor Green

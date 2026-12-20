@@ -309,11 +309,8 @@ pub struct DeviceOverview {
     pub default_recording: Option<DefaultDeviceInfo>,
 }
 
-/// Volume maître d'un périphérique (0..1 → %), via
-/// `IAudioEndpointVolume::GetMasterVolumeLevelScalar` (emplacement 9),
-/// activé depuis `IMMDevice::Activate` (emplacement 3). Calcul identique à
-/// l'ancien cmdlet PowerShell (float × 100), mais sans module ni processus.
-fn master_volume_percent(device: &ComRef) -> Option<f64> {
+/// Active `IAudioEndpointVolume` sur un périphérique (emplacement 3).
+fn endpoint_volume(device: &ComRef) -> Option<ComRef> {
     let mut volume_ptr = std::ptr::null_mut();
     // SAFETY : activation de l'interface de volume de l'endpoint.
     let activate: ActivateFn = unsafe { std::mem::transmute(vtable_slot(device.ptr(), 3)) };
@@ -329,7 +326,15 @@ fn master_volume_percent(device: &ComRef) -> Option<f64> {
     if hr < 0 || volume_ptr.is_null() {
         return None;
     }
-    let volume = ComRef::new(volume_ptr);
+    Some(ComRef::new(volume_ptr))
+}
+
+/// Volume maître d'un périphérique (0..1 → %), via
+/// `IAudioEndpointVolume::GetMasterVolumeLevelScalar` (emplacement 9).
+/// Calcul identique à l'ancien cmdlet PowerShell (float × 100), mais sans
+/// module ni processus.
+fn master_volume_percent(device: &ComRef) -> Option<f64> {
+    let volume = endpoint_volume(device)?;
     // SAFETY : lecture du volume maître normalisé (0..1) — slot 9 (getter),
     // pas 6 (setter) : voir le commentaire de `GetMasterVolumeScalarFn`.
     let get_scalar: GetMasterVolumeScalarFn =
@@ -390,7 +395,263 @@ fn overview_noinit() -> Result<DeviceOverview, String> {
 }
 
 /// `overview_devices`, version thread-safe : lecture sur le thread
-/// d'appartement COM (à appeler hors de l'application, ex. commandes Tauri).
+/// d'appartement COM (à appeler depuis l'interface ou la CLI).
 pub fn overview_devices() -> Result<DeviceOverview, String> {
     with_apartment(overview_noinit)?
+}
+
+// ---------------------------------------------------------------------------
+// Profils audio — 100 % COM, remplace le script PowerShell AudioDeviceCmdlets
+// ---------------------------------------------------------------------------
+
+/// État d'un périphérique actif : identifiant MMDevice (format
+/// `{0.0.0.00000000}.{guid}`), nom convivial et volume maître en %.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioDeviceState {
+    pub id: String,
+    pub name: String,
+    pub volume: Option<f64>,
+}
+
+/// Photo complète de la configuration audio — même contenu qu'un profil
+/// (périphériques actifs + défauts, par flux).
+#[derive(Debug, Clone, Default)]
+pub struct AudioStateSnapshot {
+    pub playback: Vec<AudioDeviceState>,
+    pub recording: Vec<AudioDeviceState>,
+    pub default_playback: Option<AudioDeviceState>,
+    pub default_recording: Option<AudioDeviceState>,
+}
+
+/// Résultat de l'application d'un profil audio : nombre de réglages
+/// appliqués, noms des périphériques par défaut introuvables, échecs non
+/// bloquants (`errors` : défaut refusé, `warnings` : volume refusé).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ApplyAudioReport {
+    pub applied: u32,
+    pub missing: Vec<String>,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// CLSID `CPolicyConfigClient` et IID `IPolicyConfig` (policyconfig.h) :
+/// interface publique pour changer le périphérique par défaut
+/// (`SetDefaultEndpoint`, emplacement 13 de la vtable).
+const CLSID_POLICY_CONFIG_CLIENT: Guid =
+    guid(0x870a_f99c, 0x171d, 0x4f9e, [0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9]);
+const IID_IPOLICY_CONFIG: Guid =
+    guid(0xf867_9f50, 0x850a, 0x41cf, [0x9c, 0x72, 0x43, 0x0f, 0x29, 0x02, 0x90, 0xc8]);
+/// `IPolicyConfig::SetDefaultEndpoint` : IUnknown (0-2) puis 10 méthodes
+/// (GetMixFormat … SetPropertyValue) → emplacement 13.
+const INDEX_SET_DEFAULT_ENDPOINT: usize = 13;
+/// `IAudioEndpointVolume::SetMasterVolumeLevelScalar` (setter, emplacement 7).
+type SetMasterVolumeScalarFn =
+    unsafe extern "system" fn(*mut std::ffi::c_void, f32, *const Guid) -> i32;
+
+/// Définit `device_id` comme périphérique par défaut des rôles console et
+/// multimédia (le rôle communications n'est pas touché, comme l'ancien
+/// `Set-AudioDevice -DefaultOnly`).
+fn set_default_endpoint_noinit(device_id: &str) -> Result<(), String> {
+    let wide: Vec<u16> = device_id.encode_utf16().chain(Some(0)).collect();
+    let mut policy_ptr = std::ptr::null_mut();
+    // SAFETY : création de l'objet COM standard CPolicyConfigClient.
+    let hr = unsafe {
+        CoCreateInstance(
+            &CLSID_POLICY_CONFIG_CLIENT,
+            std::ptr::null_mut(),
+            CLSCTX_ALL,
+            &IID_IPOLICY_CONFIG,
+            &mut policy_ptr,
+        )
+    };
+    if hr < 0 || policy_ptr.is_null() {
+        return Err(format!("Politique audio indisponible (0x{:08X})", hr as u32));
+    }
+    let policy = ComRef::new(policy_ptr);
+    type SetDefaultEndpointFn = unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const u16,
+        i32,
+    ) -> i32;
+    // SAFETY : emplacement 13 vérifié (policyconfig.h, IPolicyConfig).
+    let set_default: SetDefaultEndpointFn =
+        unsafe { std::mem::transmute(vtable_slot(policy.ptr(), INDEX_SET_DEFAULT_ENDPOINT)) };
+    // eConsole (0) + eMultimedia (1) : « périphérique par défaut ».
+    for role in [0i32, 1i32] {
+        let hr = unsafe { set_default(policy.ptr(), wide.as_ptr(), role) };
+        if hr < 0 {
+            return Err(format!(
+                "Impossible de définir le périphérique par défaut (0x{:08X})",
+                hr as u32
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Règle le volume maître d'un périphérique (`0..100 %`).
+fn set_master_volume_scalar_noinit(device: &ComRef, percent: f64) -> Result<(), String> {
+    let volume = endpoint_volume(device)
+        .ok_or_else(|| "Volume du périphérique indisponible".to_string())?;
+    let scalar = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    // SAFETY : emplacement 7 (setter, voir `GetMasterVolumeScalarFn`).
+    let set_scalar: SetMasterVolumeScalarFn =
+        unsafe { std::mem::transmute(vtable_slot(volume.ptr(), 7)) };
+    let hr = unsafe { set_scalar(volume.ptr(), scalar, std::ptr::null()) };
+    if hr < 0 {
+        return Err(format!("Réglage du volume impossible (0x{:08X})", hr as u32));
+    }
+    Ok(())
+}
+
+/// Périphériques actifs d'un flux avec leur objet COM (pour régler leur
+/// volume) — énumération brute, sur le thread d'appartement.
+fn collect_flow_devices(enumerator: &ComRef, flow: Flow) -> Vec<(String, String, ComRef)> {
+    let Some(devices) = enum_devices_with(enumerator, flow, DEVICE_STATE_ACTIVE)
+        .ok()
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for index in 0..collection_count(&devices) {
+        let Some(device) = collection_item(&devices, index) else {
+            continue;
+        };
+        let Some(id) = device_id(&device) else {
+            continue;
+        };
+        let name = friendly_name(&device);
+        result.push((id, name, device));
+    }
+    result
+}
+
+/// Retrouve un périphérique enregistré parmi les périphériques actifs :
+/// identifiant d'abord, puis nom exact (insensible à la casse) — même règle
+/// que `Find-Device` de l'ancien script PowerShell.
+fn find_flow_device<'a>(
+    devices: &'a [(String, String, ComRef)],
+    saved: &AudioDeviceState,
+) -> Option<&'a (String, String, ComRef)> {
+    devices.iter().find(|(id, name, _)| {
+        id.eq_ignore_ascii_case(&saved.id) || name.eq_ignore_ascii_case(&saved.name)
+    })
+}
+
+/// Photo de l'état audio courant (énumération brute, sans appartement).
+fn capture_audio_state_noinit() -> Result<AudioStateSnapshot, String> {
+    let enumerator = device_enumerator()?;
+    let collect = |flow: Flow| -> Vec<AudioDeviceState> {
+        let mut out = Vec::new();
+        for (id, name, device) in collect_flow_devices(&enumerator, flow) {
+            out.push(AudioDeviceState {
+                id,
+                name,
+                volume: master_volume_percent(&device),
+            });
+        }
+        out
+    };
+    let playback = collect(Flow::Output);
+    let recording = collect(Flow::Input);
+    let to_state = |info: DefaultDeviceInfo| AudioDeviceState {
+        id: info.id,
+        name: info.name,
+        volume: info.volume,
+    };
+    Ok(AudioStateSnapshot {
+        playback,
+        recording,
+        default_playback: default_device_info_noinit(&enumerator, Flow::Output).map(to_state),
+        default_recording: default_device_info_noinit(&enumerator, Flow::Input).map(to_state),
+    })
+}
+
+/// Deux périphériques enregistrés désignent-ils le même matériel ?
+/// (identifiant d'abord, puis nom exact insensible à la casse)
+fn same_saved_device(a: &AudioDeviceState, b: &AudioDeviceState) -> bool {
+    a.id.eq_ignore_ascii_case(&b.id) || a.name.eq_ignore_ascii_case(&b.name)
+}
+
+/// Applique un profil audio : défauts (rôles console + multimédia) puis
+/// volumes de tous les périphériques enregistrés. Un périphérique par défaut
+/// absent est signalé dans `missing` ; un échec (défaut ou volume) est
+/// consigné dans `errors`/`warnings` sans interrompre les réglages suivants.
+/// Le volume du défaut n'est écrit qu'une fois (via les listes du profil ;
+/// à défaut, via le défaut lui-même s'il n'y figure pas).
+fn apply_audio_state_noinit(snapshot: &AudioStateSnapshot) -> Result<ApplyAudioReport, String> {
+    let enumerator = device_enumerator()?;
+    let playback = collect_flow_devices(&enumerator, Flow::Output);
+    let recording = collect_flow_devices(&enumerator, Flow::Input);
+    let mut report = ApplyAudioReport::default();
+
+    let apply_default = |saved: &AudioDeviceState,
+                          devices: &[(String, String, ComRef)],
+                          report: &mut ApplyAudioReport| {
+        match find_flow_device(devices, saved) {
+            Some((id, _, _)) => match set_default_endpoint_noinit(id) {
+                Ok(()) => report.applied += 1,
+                Err(e) => {
+                    if !report.errors.contains(&e) {
+                        report.errors.push(e);
+                    }
+                }
+            },
+            None => report.missing.push(saved.name.clone()),
+        }
+    };
+    if let Some(saved) = &snapshot.default_playback {
+        apply_default(saved, &playback, &mut report);
+    }
+    if let Some(saved) = &snapshot.default_recording {
+        apply_default(saved, &recording, &mut report);
+    }
+
+    let apply_volume = |saved: &AudioDeviceState,
+                        devices: &[(String, String, ComRef)],
+                        report: &mut ApplyAudioReport| {
+        let Some(volume) = saved.volume else {
+            return;
+        };
+        let Some((_, _, device)) = find_flow_device(devices, saved) else {
+            return;
+        };
+        match set_master_volume_scalar_noinit(device, volume) {
+            Ok(()) => report.applied += 1,
+            Err(e) => report.warnings.push(format!("{} : {e}", saved.name)),
+        }
+    };
+    for (saved_devices, devices) in [
+        (&snapshot.playback, &playback),
+        (&snapshot.recording, &recording),
+    ] {
+        for saved in saved_devices {
+            apply_volume(saved, devices, &mut report);
+        }
+    }
+    // Volume du défaut s'il n'apparaît pas dans les listes enregistrées
+    // (profil incomplet ou édité à la main).
+    for (saved_default, saved_list, devices) in [
+        (&snapshot.default_playback, &snapshot.playback, &playback),
+        (&snapshot.default_recording, &snapshot.recording, &recording),
+    ] {
+        if let Some(saved) = saved_default {
+            if !saved_list.iter().any(|d| same_saved_device(d, saved)) {
+                apply_volume(saved, devices, &mut report);
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Photo de l'état audio courant, version thread-safe (thread d'appartement
+/// COM) — sert à l'export des profils.
+pub fn capture_audio_state() -> Result<AudioStateSnapshot, String> {
+    with_apartment(capture_audio_state_noinit)?
+}
+
+/// Applique un profil audio, version thread-safe (thread d'appartement COM).
+pub fn apply_audio_state(snapshot: AudioStateSnapshot) -> Result<ApplyAudioReport, String> {
+    with_apartment(move || apply_audio_state_noinit(&snapshot))?
 }

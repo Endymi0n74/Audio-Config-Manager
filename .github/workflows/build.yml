@@ -17,21 +17,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-
-      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          components: clippy
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-
-      - run: npm install
-
-      - name: Frontend syntax check
-        run: node --check src/main.js
 
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
@@ -39,7 +31,7 @@ jobs:
       - name: Clippy (zéro avertissement)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-      - name: Build Tauri app (release)
+      - name: Build native app (release)
         run: powershell -ExecutionPolicy Bypass -File build-release.ps1
 
       - uses: actions/upload-artifact@v4

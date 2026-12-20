@@ -9,6 +9,9 @@ Windows audio configuration management: default devices
 (output/input), volumes and **per-application audio routing**, saved
 in **JSON profiles**.
 
+A **100 % Rust** application: native interface (egui/eframe), audio engine
+in direct COM/FFI — no PowerShell, no WebView, no embedded browser.
+
 ![Overview](docs/screens/overview.png)
 
 ## Features
@@ -23,28 +26,29 @@ in **JSON profiles**.
   each application (e.g. *Xbox → another sound card*), via the
   internal Windows API (`AudioPolicyConfig`).
 - **Overview**: defaults, volumes and device counts read
-  **directly in COM** (without PowerShell) in ~10 ms; one-click
-  installation of the AudioDeviceCmdlets module (detection by file check).
-- **Interface**: Mica, automatic light/dark theme, system
-  accent color, version tracked automatically (no hardcoded number).
+  **directly in COM** in ~10 ms.
+- **Native interface**: Mica, automatic or forced light/dark theme
+  (System / Light / Dark in Settings), system accent color, egui window
+  with no external dependency.
 
 ![Applications](docs/screens/apps.png)
 
 ## Download
 
-Portable executable (no installation) on the
+Portable executable (no installation, no runtime to install) on the
 [Releases](https://github.com/Endymi0n74/Audio-Config-Manager/releases) page —
-only requirement: the WebView2 runtime (present by default on Windows 10/11).
-Each release is built and published automatically by GitHub Actions.
+Windows 10/11 only. Each release is built and published automatically by
+GitHub Actions.
 
 ## Build
 
-Windows only:
+Windows only, with [Rust](https://rustup.rs/) 1.95+:
 
 ```powershell
-npm install
-npm run tauri dev      # développement
-.\build-release.ps1    # build release — une seule commande
+cd src-tauri
+cargo run --release       # development
+cd ..
+.\build-release.ps1       # release build — one command
 ```
 
 The routing debug CLI is a subcommand of the main binary:

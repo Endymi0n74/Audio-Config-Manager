@@ -1,7 +1,8 @@
 //! Paramètres de l'application, persistés dans
 //! `%APPDATA%\Audio Config Manager\settings.json` — mêmes clés que
 //! l'application originale : profilesFolder, backupBeforeRestore,
-//! autoSaveOnStart, keepVersions, watchDevices.
+//! autoSaveOnStart, keepVersions, watchDevices — plus `theme`
+//! (system | light | dark, optionnel, défaut `system`).
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -14,19 +15,69 @@ pub const DEFAULT_PROFILES_FOLDER_NAME: &str = "Audio Profiles";
 pub const ERR_CONFIG_DIR: &str = "Dossier de configuration introuvable";
 pub const ERR_PROFILE_PATH: &str = "Chemin de profil refusé";
 
+/// Préférence de thème de l'interface.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    /// Suit le thème Windows (`AppsUseLightTheme`).
+    #[default]
+    System,
+    /// Force le thème clair.
+    Light,
+    /// Force le thème sombre.
+    Dark,
+}
+
+impl ThemePreference {
+    /// Libellé affiché dans la liste des paramètres.
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePreference::System => "Système",
+            ThemePreference::Light => "Clair",
+            ThemePreference::Dark => "Sombre",
+        }
+    }
+
+    /// Le thème effectif est-il sombre ? `system_is_light` = thème Windows
+    /// courant (`appearance::is_light_theme()`), fourni par l'appelant pour
+    /// garder ce module indépendant de Win32.
+    pub fn is_dark(self, system_is_light: bool) -> bool {
+        match self {
+            ThemePreference::System => !system_is_light,
+            ThemePreference::Light => false,
+            ThemePreference::Dark => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     /// Dossier où sont stockés les profils audio (.json).
     pub profiles_folder: String,
     /// Créer une sauvegarde horodatée avant chaque restauration.
+    #[serde(default = "default_true")]
     pub backup_before_restore: bool,
     /// Sauvegarder automatiquement la configuration au démarrage.
+    #[serde(default)]
     pub auto_save_on_start: bool,
     /// Nombre de versions horodatées à conserver (0 = tout garder).
+    #[serde(default = "default_keep_versions")]
     pub keep_versions: u32,
     /// Surveiller les changements de périphériques et sauvegarder.
+    #[serde(default)]
     pub watch_devices: bool,
+    /// Thème de l'interface (absent des anciens fichiers → `system`).
+    #[serde(default)]
+    pub theme: ThemePreference,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_keep_versions() -> u32 {
+    10
 }
 
 impl Default for Settings {
@@ -39,6 +90,7 @@ impl Default for Settings {
             auto_save_on_start: false,
             keep_versions: 10,
             watch_devices: false,
+            theme: ThemePreference::System,
         }
     }
 }
@@ -108,6 +160,7 @@ mod tests {
         assert!(!settings.profiles_folder.is_empty());
         assert!(settings.backup_before_restore);
         assert_eq!(settings.keep_versions, 10);
+        assert_eq!(settings.theme, ThemePreference::System);
     }
 
     #[test]
@@ -120,6 +173,7 @@ mod tests {
             auto_save_on_start: true,
             keep_versions: 3,
             watch_devices: true,
+            theme: ThemePreference::Light,
         };
         let json = serde_json::to_string_pretty(&settings).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
@@ -135,6 +189,32 @@ mod tests {
         assert!(json.get("autoSaveOnStart").is_some());
         assert!(json.get("keepVersions").is_some());
         assert!(json.get("watchDevices").is_some());
+        assert_eq!(json["theme"], "system");
+    }
+
+    #[test]
+    fn theme_defaults_to_system_and_parses_values() {
+        // Ancien fichier sans clé `theme` : repli sur `system`.
+        let old: Settings = serde_json::from_str(r#"{"profilesFolder":"C:\\\\Profils"}"#).unwrap();
+        assert_eq!(old.theme, ThemePreference::System);
+        assert!(old.backup_before_restore);
+        // Valeurs persistées en minuscules.
+        for (raw, expected) in [
+            ("light", ThemePreference::Light),
+            ("dark", ThemePreference::Dark),
+            ("system", ThemePreference::System),
+        ] {
+            let parsed: ThemePreference = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&expected).unwrap(), format!("\"{raw}\""));
+        }
+        assert_eq!(ThemePreference::Light.label(), "Clair");
+        assert!(!ThemePreference::Light.is_dark(true));
+        assert!(!ThemePreference::Light.is_dark(false));
+        assert!(ThemePreference::Dark.is_dark(true));
+        assert!(ThemePreference::Dark.is_dark(false));
+        assert!(!ThemePreference::System.is_dark(true));
+        assert!(ThemePreference::System.is_dark(false));
     }
 
     #[test]

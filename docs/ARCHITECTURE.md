@@ -2,96 +2,133 @@
 
 ## Vue d'ensemble
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Frontend (src/)  — HTML/CSS/JS, webview Tauri                │
-│  index.html · style.css · main.js                             │
-│  → invoke("overview" | "save_profile" | "restore_profile" |   │
-│           "preview_profile" | "delete_profile" |              │
-│           "import_profile" | "profiles_folder" |              │
-│           "settings" | "update_settings" | ...)               │
-└───────────────────────────┬─────────────────────────────────┘
-                            │ IPC Tauri (JSON)
-┌───────────────────────────▼─────────────────────────────────┐
-│  Backend Rust (src-tauri/src/)                                 │
-│                                                                 │
-│  main.rs         → point d'entrée, commandes, veille périph.    │
-│  commands.rs     → surface exposée au frontend (#[tauri::command])│
-│  settings.rs     → paramètres (profilesFolder, backupBefore… )  │
-│  profiles.rs     → liste/noms uniques/rétention des profils     │
-│  ps.rs           → moteur PowerShell (script embarqué)          │
-│  app_routing/    → routage audio PAR APPLICATION (Rust pur,     │
-│                    API interne Windows AudioPolicyConfig)       │
-│                    sous-modules : ffi · devices · sessions ·     │
-│                    profile_apps · watch (veille des défauts)     │
-│  appearance.rs   → Mica/arrière-plan + couleur d'accent système │
-│                                                                 │
-│  audio-config-manager.ps1  → script PS embarqué dans la binaire│
-│    (Get-AudioDevice / Set-AudioDevice du module                │
-│     AudioDeviceCmdlets) — export, preview, restore               │
-└─────────────────────────────────────────────────────────────┘
-```
-
-L'application est **Windows uniquement**. Le **routage par application**
-— que le module AudioDeviceCmdlets ne couvre pas — est en Rust pur, via
-l'API interne de Windows (`AudioPolicyConfig`), le même mécanisme
-qu'EarTrumpet ou SoundVolumeView.
-
-La **vue d'ensemble** (« overview ») est elle aussi **100 % COM, sans
-PowerShell** : défauts (`GetDefaultAudioEndpoint`), noms
-(`PKEY_Device_FriendlyName`), volumes (`IAudioEndpointVolume`) et
-compteurs de périphériques actifs sont lus directement en FFI — en
-millisecondes, au lieu du lancement de `powershell.exe` (~2 s). PowerShell
-+ le module AudioDeviceCmdlets ne servent plus qu'aux **profils**
-(export / aperçu / restauration) et à l'installation du module.
-
-## Le moteur PowerShell (`ps.rs` + `audio-config-manager.ps1`)
-
-Le script est embarqué dans l'exécutable (`include_str!`) et écrit dans
-`%APPDATA%\Audio Config Manager\audio-config-manager.ps1` au premier
-lancement. Chaque opération est une invocation :
+Audio Config Manager 2.0 est une application **100 % Rust** : interface
+native egui/eframe et moteur audio Windows en COM/FFI direct. Aucun
+PowerShell, aucun WebView, aucun frontend HTML/CSS/JS.
 
 ```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script> \
-    -Action <export|preview|restore> -ConfigPath <profil.json>
+┌──────────────────────────────────────────────────────────────┐
+│  Interface native — eframe/egui (src/ui/)                     │
+│  ui/mod.rs      → AudioConfigApp : état, messages (mpsc),     │
+│                   toasts, modales (aperçu, confirmation)       │
+│  ui/views.rs    → 4 vues : Vue d'ensemble, Profils,           │
+│                   Applications, Paramètres + actions          │
+│  ui/theme.rs    → palette Fluent (clair/sombre, accent)       │
+│  ui/widgets.rs  → boutons, interrupteurs, badges, icônes      │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ UiMsg (canal mpsc) + ctx.request_repaint()
+┌───────────────────────────▼──────────────────────────────────┐
+│  Services (src/service.rs) — opérations sans interface        │
+│  overview · save_profile_to · preview_profile ·               │
+│  restore_profile · delete_profile · import_profile_from ·     │
+│  app_sessions · set_app_route · profiles_folder ·             │
+│  update_settings · create_auto_backup · restore_message       │
+├──────────────────────────────────────────────────────────────┤
+│  audio_config.rs → profils (export / aperçu / restauration)   │
+│  profiles.rs     → liste, noms uniques, rétention            │
+│  settings.rs     → paramètres JSON                            │
+│  app_routing/    → routage par application + audio COM        │
+│                    (ffi · devices · sessions · profile_apps · │
+│                     watch · mod)                              │
+│  route_cli.rs    → CLI `route` (sous-commande de l'exe)       │
+│  logging.rs      → journal %APPDATA%\…\debug.log              │
+│  appearance.rs   → thème/accent système, Mica                 │
+│  main.rs         → eframe::run_native + options fenêtre       │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-- `export` — écrit un profil JSON (Metadata + PlaybackDevices +
-  RecordingDevices + DefaultPlayback + DefaultRecording), schéma v3.1.
-- `preview` — lit un profil et indique si ses périphériques par défaut
-  existent sur la machine courante.
-- `restore` — applique les périphériques par défaut puis les volumes de
-  tous les périphériques du profil ; renvoie `applied` et `missing`.
+L'application est **Windows uniquement**. Toutes les opérations audio
+passent par la même source COM/WASAPI en FFI direct (aucun crate Windows
+externe) : `combase`, `ole32`, `kernel32`, `user32`, `advapi32`.
 
-L'action `overview` du script a été supprimée : la vue d'ensemble est
-lue directement en COM par `app_routing::overview_devices`.
+## Interface native (`ui/`)
 
-`ps.rs` gère le délai d'exécution (60 s, 10 min pour l'installation du
-module), la capture stdout/stderr sans deadlock (lecture en threads) et
-l'analyse de la réponse JSON. Les messages d'erreur reprennent ceux de
-l'original : « PowerShell indisponible », « Réponse audio invalide »,
-« Le module AudioDeviceCmdlets n'est pas installé », etc.
+- **Bibliothèque** : `eframe`/`egui` 0.38 (rendu wgpu), `rfd` pour les
+  dialogues natifs (ouvrir/enregistrer un profil, choisir un dossier),
+  `image` pour l'icône, `window-vibrancy` pour le fond Mica.
+- **Fenêtre** : 1120×840 (minimum 1000×720), titre « Audio Config
+  Manager », icône embarquée (`icons/128x128.png`), fond transparent
+  seulement si Mica est autorisé (voir `appearance.rs`).
+- **Thème** (`theme.rs`) : palette Fluent construite à partir du thème
+  Windows (`AppsUseLightTheme`), de la couleur d'accent système
+  (`HKCU\…\DWM\AccentColor`) et de la disponibilité de Mica
+  (`transparency_allowed`). La préférence `theme` des paramètres
+  (`system` | `light` | `dark`) force le mode clair ou sombre ; elle est
+  appliquée immédiatement (`apply_theme_preference`) et enregistrée dès
+  le changement (`UiMsg::ThemeSaved`). Mica n'est réutilisé que si le
+  mode effectif correspond à celui activé au démarrage (`mica_dark`),
+  sinon les surfaces restent opaques. Polices Segoe UI (`segoeui.ttf`,
+  `seguisb.ttf`) chargées depuis `C:\Windows\Fonts`, repli egui.
+- **Navigation** : barre latérale de 232 px (Vue d'ensemble, Profils,
+  Applications, Paramètres) avec badge d'état « ● Prêt / ● Indisponible /
+  ● Vérification… », barre de statut globale en bas, toasts en haut à
+  droite (5 s, fondu), modales `egui::Modal` (aperçu avant restauration,
+  confirmation de suppression).
+- **Jobs** : chaque opération longue (`service::*`) tourne dans un thread
+  `std::thread` et renvoie un `UiMsg` par canal `mpsc` ; le thread appelant
+  demande un repaint (`ctx.request_repaint()`). Un compteur `busy` désactive
+  les actions pendant une opération. La vue Applications se rafraîchit
+  toutes les 15 s tant qu'elle est affichée.
+- **Veille** : `spawn_default_device_watch` (COM, `watch.rs`) est lancé au
+  démarrage ; à chaque changement de périphérique par défaut, le callback
+  relit `settings.watch_devices`, crée une sauvegarde horodatée
+  (`service::create_auto_backup`) et envoie `UiMsg::WatchBackup`.
 
-Les actions du script sont `export`, `preview` et `restore` uniquement.
+## Moteur audio COM (`app_routing/devices.rs`, `audio_config.rs`)
+
+### Vue d'ensemble (`overview`)
+
+`app_routing::overview_devices()` lit, sur un thread d'appartement COM :
+
+- compteurs : `EnumAudioEndpoints(DEVICE_STATE_ACTIVE)` par flux ;
+- défauts : `GetDefaultAudioEndpoint(flow, rôle console)` ;
+- noms : `PKEY_Device_FriendlyName` (`OpenPropertyStore` + `GetValue`) ;
+- volumes : `Activate(IAudioEndpointVolume)` →
+  `GetMasterVolumeLevelScalar` × 100.
+
+### Profils (`audio_config.rs`)
+
+- `export_profile(path)` — capture l'état courant (défauts, périphériques
+  actifs, volumes) via `capture_audio_state()` puis écrit le JSON v3.1 :
+  `Metadata` (`ComputerName`, `Timestamp` RFC 3339, `Version` « 3.1 »),
+  `PlaybackDevices`, `RecordingDevices`, `DefaultPlayback`,
+  `DefaultRecording`. Volumes arrondis au dixième.
+- `preview_profile(path)` — lit un profil (BOM UTF-8 toléré) et indique si
+  ses périphériques par défaut existent sur la machine (matching par `ID`
+  puis par nom exact insensible à la casse).
+- `restore_profile(path)` — applique les périphériques par défaut puis les
+  volumes de tous les périphériques du profil via `apply_audio_state()` ;
+  renvoie `applied` (nombre d'écritures réussies) et `missing`
+  (périphériques introuvables, signalés par leur nom). Un échec de volume
+  n'annule pas le reste ; un défaut absent n'interrompt pas la restauration.
+
+Écritures COM utilisées :
+
+- défaut : interface `IPolicyConfig` (CLSID `870af99c-171d-4f9e-af0d-e63df40c2bc9`,
+  IID `f8679f50-850a-41cf-9c72-430f290290c8`), slot **13**
+  `SetDefaultEndpoint(deviceId, role)` — rôles **console (0) et multimédia (1)**
+  (les communications ne sont pas modifiées) ;
+- volume : `IAudioEndpointVolume::SetMasterVolumeLevelScalar` **slot 7**
+  (sans toucher au mode muet) ; lecture : `GetMasterVolumeLevelScalar`
+  **slot 9**.
+
+Le module `app_routing` est découpé en 6 sous-modules : `ffi.rs` (GUID,
+HSTRING, COM brut, thread d'appartement STA, fabrique AudioPolicyConfig),
+`devices.rs` (énumération WASAPI, IDs emballés, noms conviviaux, vue
+d'ensemble COM, capture/application de l'état audio pour les profils),
+`sessions.rs` (sessions audio actives), `profile_apps.rs` (section
+« applications » du profil, export/aperçu/restauration) et `watch.rs`
+(veille event-driven des défauts). L'API publique est re-exportée depuis
+`app_routing/mod.rs`.
 
 ## Routage par application (`app_routing/`)
 
-Le module est découpé en 5 sous-modules : `ffi.rs` (GUID, HSTRING, COM brut,
-thread d'appartement STA, fabrique AudioPolicyConfig), `devices.rs`
-(énumération WASAPI, IDs emballés, noms conviviaux **+ vue d'ensemble
-COM** : défauts, volumes, compteurs — `overview_devices`), `sessions.rs`
-(sessions audio actives), `profile_apps.rs` (section « applications » du
-profil, export/aperçu/restauration, vue Applications) et `watch.rs`
-(veille event-driven des défauts). L'API publique est re-exportée depuis
-`app_routing/mod.rs` (inchangée pour `commands.rs` et la CLI `route`).
+Le routage « Xbox → une autre carte son » est implanté en **Rust pur** —
+aucun crate Windows externe : FFI direct sur `combase`/`ole32`/`kernel32`.
 
-Le routage « Xbox → une autre carte son », implanté en **Rust pur** —
-aucun crate Windows externe : FFI direct sur
-`combase`/`ole32`/`kernel32`, comme `appearance.rs`.
-
-L'API utilisée est l'interface interne **`Windows.Media.Internal.
-AudioPolicyConfig`** (implémentée dans `AudioSes.dll`) — le même chemin
-que EarTrumpet / SoundVolumeView / winappaudiorouter :
+L'API utilisée est l'interface interne **`Windows.Media.Internal.AudioPolicyConfig`**
+(implémentée dans `AudioSes.dll`) — le même chemin que EarTrumpet /
+SoundVolumeView / winappaudiorouter :
 
 - activation de la fabrique (`RoGetActivationFactory`) avec l'IID
   `ab3d4648-…` (Win11 ≥ 21H2 ; `2a59116d-…` avant) sur un **thread STA**
@@ -109,7 +146,7 @@ que EarTrumpet / SoundVolumeView / winappaudiorouter :
 
 Rôles dans le flux de profil :
 
-- **export** — après l'écriture du JSON par PowerShell,
+- **export** — après l'écriture du JSON par `audio_config::export_profile`,
   `attach_applications_to_profile` ajoute la section `applications`
   (processus actifs ayant une route personnalisée). Le nombre
   d'applications enregistrées est ajouté au message (« N application(s)
@@ -118,9 +155,9 @@ Rôles dans le flux de profil :
 - **aperçu** — `preview_applications` indique pour chaque application si
   elle tourne sur la machine et si ses périphériques cibles y existent.
 - **restauration** — `restore_applications` retrouve chaque application
-  parmi les processus en cours (chemin d'exécutable puis nom, comme
-  l'original) et réécrit ses routes persistées. Applications inactives ou
-  périphériques absents → liste `missing`, sans annuler le reste.
+  parmi les processus en cours (chemin d'exécutable puis nom) et réécrit
+  ses routes persistées. Applications inactives ou périphériques absents →
+  liste `missing`, sans annuler le reste.
 
 Limitations connues : la persistance est refusée par le système en
 **session distante** (RDP / audio redirigé) avec `ERROR_NOT_SUPPORTED`
@@ -130,16 +167,20 @@ Windows.
 
 ## Paramètres (`settings.rs`)
 
-Persistés dans `%APPDATA%\Audio Config Manager\settings.json` — mêmes
-clés que l'original :
+Persistés dans `%APPDATA%\Audio Config Manager\settings.json` — clés de
+l'original, plus `theme` (ajout 2.0.0) :
 
 | Clé                    | Type    | Défaut | Rôle                                        |
 |------------------------|---------|--------|---------------------------------------------|
+| `theme`                | string  | `system` | apparence : `system` (suit Windows), `light` (clair), `dark` (sombre) |
 | `profilesFolder`       | string  | Documents\Audio Profiles | dossier des profils        |
 | `backupBeforeRestore`  | bool    | true   | sauvegarde « Avant restauration … » avant restore |
 | `autoSaveOnStart`      | bool    | false  | export automatique au démarrage             |
 | `keepVersions`         | number  | 10     | versions horodatées conservées (0 = toutes) |
 | `watchDevices`         | bool    | false  | sauvegarde à chaque changement de périphérique par défaut |
+
+Les champs absents (anciens fichiers sans `theme`, par exemple) prennent
+leur valeur par défaut ; `profilesFolder` reste requis.
 
 ## Dossier de profils (`profiles.rs`)
 
@@ -150,43 +191,35 @@ clés que l'original :
   sauvegardes horodatées les plus récentes (`2026-09-07 08-00-00.json`,
   `Avant restauration …`).
 
-## Flux des opérations
+## Flux des opérations (`service.rs`)
 
 ### Vue d'ensemble (`overview`)
 
 ```
-ps::module_available()   → check fichier : dossier versionné AudioDeviceCmdlets
-                           + manifeste sous les racines de modules (µs, caché)
-app_routing::overview_devices()   → thread d'appartement COM :
-  compteurs  → EnumAudioEndpoints (DEVICE_STATE_ACTIVE) par flux
-  défauts    → GetDefaultAudioEndpoint(flow, rôle console)
-  noms       → PKEY_Device_FriendlyName (OpenPropertyStore + GetValue)
-  volumes    → Activate(IAudioEndpointVolume) → GetMasterVolumeLevelScalar × 100
-  → objet PLAT { moduleAvailable, playbackCount, recordingCount,
-                 defaultPlayback{id,name,volume}, defaultRecording }
+app_routing::overview_devices() → objet PLAT { playbackCount,
+  recordingCount, defaultPlayback{id,name,volume}, defaultRecording }
 ```
 
-Zéro `powershell.exe` : la lecture est en millisecondes (l'ancienne
-action mettait ~2 s à démarrer PowerShell). Le contrat JSON camelCase
-plat est conservé tel quel (test `overview_serializes_flat_camel_case_payload`).
+Le contrat JSON camelCase plat est conservé tel quel (test
+`overview_serializes_flat_camel_case_payload`).
 
-### Sauvegarde (`save_profile`)
+### Sauvegarde (`save_profile_to`)
 
 ```
 choix du fichier (dialogue natif, filtre « Profil audio JSON »)
-  → script -Action export -ConfigPath <fichier>
-  → attach_applications_to_profile (moteur Rust : sessions actives +
-    routes persistées → section « applications » du JSON)
+  → audio_config::export_profile (capture COM + écriture JSON v3.1)
+  → attach_applications_to_profile (sessions actives + routes persistées
+    → section « applications » du JSON)
   → message « Profil sauvegardé » (+ « · N application(s) routée(s) »)
-  → événement "profiles-changed" (la liste se rafraîchit)
+  → rafraîchissement de la liste des profils et de la vue d'ensemble
 ```
 
 ### Aperçu (`preview_profile`)
 
 ```
 vérifie que le fichier existe (« Le profil n'existe plus »)
-  → script -Action preview → { playbackName, playbackVolume,
-    playbackFound, recordingName, recordingVolume, recordingFound }
+  → { playbackName, playbackVolume, playbackFound,
+      recordingName, recordingVolume, recordingFound }
   → si le profil a une section « applications » : preview_applications
     (application en cours d'exécution ? périphérique cible présent ?)
   → l'interface affiche « Introuvable sur cette machine » si besoin
@@ -198,13 +231,13 @@ vérifie que le fichier existe (« Le profil n'existe plus »)
 si backupBeforeRestore :
   export courant → « Avant restauration <date>.json » (dossier de profils)
   rétention keepVersions
-script -Action restore (défauts + volumes)
+apply_audio_state (défauts + volumes, COM direct)
   → si le profil a une section « applications » : restore_applications
-    (moteur Rust, API interne Windows — routes persistées par processus)
+    (routes persistées par processus)
   → message « Configuration restaurée » (+ « · N élément(s) absent(s) »)
 ```
 
-### Import (`import_profile`)
+### Import (`import_profile_from`)
 
 ```
 choix du fichier (dialogue natif)
@@ -215,9 +248,7 @@ choix du fichier (dialogue natif)
 ### Veille sur les périphériques (`watchDevices`, `app_routing/watch.rs`)
 
 **Abonnement COM event-driven** (`IMMNotificationClient` de la MMDevice
-API, standard documenté) en remplacement de l'ancien sondage PowerShell
-`overview` toutes les 10 s : **zéro processus en arrière-plan**, détection
-instantanée.
+API) : **zéro processus en arrière-plan**, détection instantanée.
 
 - un thread dédié `audio-devices-watch` (appartement MTA,
   `RoInitialize(1)`) crée l'énumérateur, sème la baseline des défauts
@@ -234,23 +265,23 @@ instantanée.
   changement réel ;
 - à chaque changement : relecture de `settings.watch_devices` (l'option
   s'active/désactive **immédiatement**, sans redémarrage), puis sauvegarde
-  horodatée `create_auto_backup` et événements `profiles-changed` /
-  `devices-changed` émis vers l'interface.
+  horodatée `create_auto_backup` et message `UiMsg::WatchBackup` vers
+  l'interface.
 
 ## Correspondance avec l'application de référence (v3.1)
 
 | Référence (exe)                        | Ce projet                          |
-|-----------------------------------------|------------------------------------|
-| script `audio-config-manager-v3.ps1`    | `src-tauri/audio-config-manager.ps1` |
-| `powershell.exe -Action export/preview/restore` | `ps.rs` |
-| `Get-AudioDevice -List` / défauts / volumes (overview) | `app_routing/devices.rs` (COM direct, `overview_devices`) |
-| commandes `save_profile`, `restore_profile`, … | `commands.rs` (mêmes noms) |
+|----------------------------------------|------------------------------------|
+| script `audio-config-manager-v3.ps1`    | `src-tauri/src/audio_config.rs` (Rust pur) |
+| `powershell.exe -Action export/preview/restore` | `audio_config.rs` + COM `devices.rs` |
+| `Get-AudioDevice -List` / défauts / volumes | `app_routing/devices.rs` (COM direct) |
+| profils JSON v3.1 | `audio_config.rs` (même format) |
 | `settings.json` (%APPDATA%\Audio Config Manager) | `settings.rs` |
 | dossier « Audio Profiles » + profils JSON | `profiles.rs` |
-| `%Y-%m-%d %H-%M-%S` pour les sauvegardes | `timestamp()` dans `commands.rs` |
-| module AudioDeviceCmdlets + installation | `install_audio_module` |
+| `%Y-%m-%d %H-%M-%S` pour les sauvegardes | `timestamp()` dans `service.rs` |
 | routage par application | `app_routing/` (Rust pur, `AudioPolicyConfig`) |
-| interface graphique | `src/index.html` + `style.css` + `main.js` |
+| interface graphique | `src/ui/` (egui/eframe natif) |
+| CLI `route` | `route_cli.rs` (sous-commande de l'exe) |
 
 ## État du routage par application
 
@@ -272,15 +303,13 @@ passer par un profil.
 ## CLI de débogage (sous-commande `route` du binaire principal)
 
 La CLI de routage par application est une **sous-commande de l'exécutable
-principal** (`src/route_cli.rs`, autrefois un binaire séparé
-`src/bin/route.rs` → `route.exe`) : `"Audio Config Manager.exe" route
+principal** (`src/route_cli.rs`) : `"Audio Config Manager.exe" route
 sessions`, `route devices [output|input]`, `route get <process>` et
 `route set <process> <output|input> <device|system>` (« system » efface
 la route). Le processus se donne par PID ou nom d'exécutable ; le
 périphérique par identifiant, nom exact ou sous-chaîne unique. Les noms
-de périphériques sont lus sans PowerShell via
-`PKEY_Device_FriendlyName` (`list_active_devices`, FFI IPropertyStore) —
-une fonction réutilisable par l'application plus tard.
+de périphériques sont lus via `PKEY_Device_FriendlyName`
+(`list_active_devices`, FFI IPropertyStore).
 
 Comme l'exe est lié en subsystem GUI, `route_cli::attach_console`
 rattache la console du parent (`AttachConsole(ATTACH_PARENT_PROCESS)`)
@@ -289,37 +318,20 @@ terminal n'apparaît au lancement normal de l'application. Le binaire
 n'est pas copié dans `dist/` en tant que tel : c'est l'exe principal qui
 emporte la CLI, donc rien à distribuer en plus.
 
-## Tests de bout en bout (vue Applications)
+## Tests
 
-Deux niveaux, tous deux basés sur un **processus audio factice**
-(`src/bin/fakeaudio.rs` → `src-tauri/target/release/fakeaudio.exe`) : un
-petit binaire Rust qui ouvre une vraie session WASAPI de rendu (léger
-bourdonnement inaudible) et apparaît donc comme une application audio
-active. Il n'est pas copié dans `dist/` (outil de test, non distribué).
-
-- **Test Rust** `e2e_apps_view_set_clear_missing` (dans `app_routing/mod.rs`,
-  marqué `#[ignore]`, « test matériel ») : lance fakeaudio, vérifie que sa
-  session apparaît, puis **set** (route écrite et relue), **clear** (route
-  effacée) et l'état **introuvable** — soit une route vers un périphérique
-  inactif persistée sans nom résolu (`device_name=None`), soit, quand l'OS
-  refuse (E_INVALIDARG 0x80070057 — cas constaté sur ce poste), la preuve du
-  garde-fou. Lancement :
-  `cargo test --bin audio-config-manager -- --ignored --nocapture e2e_apps_view_set_clear_missing`.
-- **Test frontend** `e2e/apps-view.e2e.mjs` : pilote la vraie application
-  via CDP (WebSocket natif Node) avec fakeaudio lancé — vérifie la ligne
-  « fakeaudio.exe » avec l'indicateur « En lecture », un **set** réel à
-  travers l'UI (persisté côté backend), un **clear** réel, puis le rendu
-  **« (introuvable) »** quand la route pointe vers un périphérique absent
-  (SKIP si la machine n'a aucun périphérique désactivé). Lancement :
-  `node e2e/apps-view.e2e.mjs`.
-- **Test E2E veille** `e2e/watch-devices.e2e.mjs` (INTRUSIF, ~15 s) :
-  bascule réelle du périphérique d'ENTRÉE par défaut (cible virtuelle
-  Voicemeeter de préférence) puis restauration — vérifie la chaîne complète
-  callback COM → `create_auto_backup` → événement `devices-changed` → fichier
-  horodaté réel, l'aller-retour (second événement à la restauration), la
-  relecture du défaut d'entrée, et **tout restaure/supprime en `finally`**
-  (défaut, option `watchDevices`, fichiers de test). Lancement :
-  `node e2e/watch-devices.e2e.mjs`.
+- **Tests unitaires** (`cargo test`) : logique des profils, format JSON,
+  aperçu, paramètres, noms uniques, rétention, CLI, parsing.
+- **Test matériel profils** `audio_config::tests::live_profile_engine_round_trip`
+  (`#[ignore]`) : export réel, aperçu réel, restauration d'un profil vide
+  et d'un profil au défaut introuvable — **aucune modification** de la
+  configuration audio. Lancement :
+  `cargo test --bin audio-config-manager -- --ignored live_profile_engine_round_trip`.
+- **Tests matériels routage** (`#[ignore]`) : `live_policy_round_trip`
+  (set/get/clear d'une route) et `e2e_apps_view_set_clear_missing`
+  (lance `fakeaudio.exe`, vérifie la session, set/clear/route introuvable).
+  Le helper `src/bin/fakeaudio.rs` → `target/release/fakeaudio.exe` n'est
+  pas livré dans `dist/`.
 
 Contrainte matérielle constatée : Windows **refuse** de router par
 application vers un identifiant hors liste active (0x80070057, vérifié pour

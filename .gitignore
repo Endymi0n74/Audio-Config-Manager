@@ -1,9 +1,7 @@
 # Outillage local de l'agent
 .freebuff/
 
-# Dépendances et artefacts de build
-node_modules/
+# Artefacts de build
 src-tauri/target/
-src-tauri/gen/
 dist/
 *.log

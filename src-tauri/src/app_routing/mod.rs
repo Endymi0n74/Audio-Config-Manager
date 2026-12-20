@@ -44,7 +44,10 @@ mod profile_apps;
 mod sessions;
 mod watch;
 
-pub use devices::{active_devices, overview_devices, DeviceOverview};
+pub use devices::{
+    active_devices, apply_audio_state, capture_audio_state, overview_devices, AudioDeviceState,
+    AudioStateSnapshot, DeviceOverview,
+};
 // Type des défauts de la vue d'ensemble : nommé uniquement par le test de
 // contrat JSON de `commands.rs` (build normal → re-export inutilisé).
 #[cfg(test)]
@@ -209,24 +212,10 @@ mod tests {
             if render.is_empty() {
                 return "SKIP aucun périphérique de sortie actif".to_string();
             }
-            // 3. Processus qui joue un son (session audio réelle).
-            let wav = r"C:\Windows\Media\Windows Notify.wav";
-            let mut child = match std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!(
-                        "$p=New-Object System.Media.SoundPlayer '{wav}'; $p.PlayLooping(); Start-Sleep 25"
-                    ),
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => return format!("SKIP powershell indisponible : {e}"),
-            };
-            let pid = child.id();
+            // 3. Son joué dans le processus de test (session audio réelle,
+            //    via winmm — aucun processus externe).
+            let (stop_sound, sound_thread) = start_wav_player();
+            let pid = std::process::id();
 
             // 4. Attente d'une session audio pour ce processus.
             let mut found = false;
@@ -240,7 +229,7 @@ mod tests {
                 }
             }
             if !found {
-                let _ = child.kill();
+                stop_wav(&stop_sound, sound_thread);
                 return "SKIP aucune session audio créée (session sans audio ?)".to_string();
             }
 
@@ -254,8 +243,7 @@ mod tests {
             // session, pas du code.
             if let Err(e) = &set_result {
                 if e.contains("80070032") {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_wav(&stop_sound, sound_thread);
                     return format!(
                         "SKIP session distante : le système refuse la persistance ({e}); activation + énumération OK, cible={target}"
                     );
@@ -264,8 +252,7 @@ mod tests {
             let after = policy.get(pid, Flow::Output).ok().flatten();
             let clear_result = policy.set(pid, Flow::Output, None);
             let cleared = policy.get(pid, Flow::Output).ok().flatten();
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_wav(&stop_sound, sound_thread);
             format!(
                 "before={before:?} target={target} set={set_result:?} after={after:?} clear={clear_result:?} cleared={cleared:?}"
             )
@@ -284,6 +271,63 @@ mod tests {
             log.contains("cleared=None"),
             "la route n'a pas été effacée : {log}"
         );
+    }
+
+    #[link(name = "winmm")]
+    extern "system" {
+        fn PlaySoundW(
+            psz_sound: *const u16,
+            hmod: *mut std::ffi::c_void,
+            fdw_sound: u32,
+        ) -> i32;
+    }
+
+    /// Joue `Windows Notify.wav` en boucle dans un thread (session audio du
+    /// processus de test). Le drapeau arrêté coupe la lecture.
+    fn start_wav_player() -> (
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::os::windows::ffi::OsStrExt;
+        const SND_FILENAME: u32 = 0x0002_0000;
+        const SND_ASYNC: u32 = 0x0001;
+        const SND_LOOP: u32 = 0x0008;
+        const SND_NODEFAULT: u32 = 0x0002;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let wav: Vec<u16> = std::ffi::OsStr::new(r"C:\Windows\Media\Windows Notify.wav")
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            // SAFETY : chaîne UTF-16 terminée par zéro, lecture asynchrone en boucle.
+            unsafe {
+                PlaySoundW(
+                    wav.as_ptr(),
+                    std::ptr::null_mut(),
+                    SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT,
+                );
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !flag.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // SAFETY : arrêt de la lecture (pointeur nul).
+            unsafe {
+                PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+            }
+        });
+        (stop, handle)
+    }
+
+    fn stop_wav(
+        stop: &std::sync::atomic::AtomicBool,
+        handle: std::thread::JoinHandle<()>,
+    ) {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = handle.join();
     }
 
     /// Chemin du binaire `fakeaudio` (compilé par `cargo build --release

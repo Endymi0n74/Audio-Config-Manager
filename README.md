@@ -9,6 +9,10 @@ Gestion de la configuration audio Windows : périphériques par défaut
 (sortie/entrée), volumes et **routage audio par application**, sauvegardés
 dans des **profils JSON**.
 
+Application **100 % Rust** : interface native (egui/eframe), moteur audio
+en COM/FFI direct — aucun PowerShell, aucun WebView, aucun navigateur
+intégré.
+
 ![Vue d'ensemble](docs/screens/overview.png)
 
 ## Fonctionnalités
@@ -23,28 +27,29 @@ dans des **profils JSON**.
   d'entrée de chaque application (ex. *Xbox → une autre carte son*), via
   l'API interne de Windows (`AudioPolicyConfig`).
 - **Vue d'ensemble** : défauts, volumes et compteurs de périphériques lus
-  **directement en COM** (sans PowerShell) en ~10 ms ; installation du
-  module AudioDeviceCmdlets en un clic (détection par check fichiers).
-- **Interface** : Mica, thème clair/sombre automatique, couleur d'accent
-  système, version suivie automatiquement (aucun numéro codé en dur).
+  **directement en COM** en ~10 ms.
+- **Interface native** : Mica, thème clair/sombre automatique ou forcé
+  (Système / Clair / Sombre dans Paramètres), couleur d'accent système,
+  fenêtre egui sans dépendance externe.
 
 ![Applications](docs/screens/apps.png)
 
 ## Télécharger
 
-Exécutable portable (aucune installation) sur la page
-[Releases](https://github.com/Endymi0n74/Audio-Config-Manager/releases) —
-seule condition : le runtime WebView2 (présent par défaut sur Windows 10/11).
-Chaque release est buildée et publiée automatiquement par GitHub Actions.
+Exécutable portable (aucune installation, aucun runtime à installer) sur la
+page [Releases](https://github.com/Endymi0n74/Audio-Config-Manager/releases)
+— Windows 10/11 uniquement. Chaque release est buildée et publiée
+automatiquement par GitHub Actions.
 
 ## Compiler
 
-Windows uniquement :
+Windows uniquement, avec [Rust](https://rustup.rs/) 1.95+ :
 
 ```powershell
-npm install
-npm run tauri dev      # développement
-.\build-release.ps1    # build release — une seule commande
+cd src-tauri
+cargo run --release       # développement
+cd ..
+.\build-release.ps1       # build release — une seule commande
 ```
 
 La CLI de débogage du routage est une sous-commande du binaire principal :

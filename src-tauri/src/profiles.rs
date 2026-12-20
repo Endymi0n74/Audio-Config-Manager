@@ -124,14 +124,42 @@ fn is_versioned_name(name: &str) -> bool {
         && (17..19).all(digit)
 }
 
+/// Dossier temporaire de test, supprimé automatiquement à la fin du test
+/// (Drop), même en cas d'échec.
 #[cfg(test)]
-pub(crate) fn temp_dir(prefix: &str) -> PathBuf {
+pub(crate) struct TempDir(PathBuf);
+
+#[cfg(test)]
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn temp_dir(prefix: &str) -> TempDir {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 #[cfg(test)]

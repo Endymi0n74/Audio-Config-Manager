@@ -1,10 +1,10 @@
 # Schéma des profils audio
 
-Format produit par le script PowerShell embarqué
-(`src-tauri/audio-config-manager.ps1`, fonction `Export-Profile`) et
-lu par `preview`/`restore` — identique à l'application de référence
-« Audio Config Manager » v3.1, **complété** par une section
-`applications` (routage par application) ajoutée par le moteur Rust.
+Format produit par le moteur Rust (`src-tauri/src/audio_config.rs`,
+fonction `export_profile`) et lu par `preview_profile`/`restore_profile` —
+identique à l'application de référence « Audio Config Manager » v3.1,
+**complété** par une section `applications` (routage par application) ajoutée
+par `app_routing::profile_apps`.
 
 ```jsonc
 {
@@ -56,11 +56,13 @@ lu par `preview`/`restore` — identique à l'application de référence
 ## Restauration
 
 Lors d'une restauration, chaque périphérique enregistré est retrouvé par
-**identifiant (`ID`) puis par nom exact** (`Find-Device` dans le script) ;
+**identifiant (`ID`) puis par nom exact insensible à la casse** ;
 un périphérique absent de la machine courante est signalé dans la liste
 `missing` (« N périphérique(s) absent(s) ») sans faire échouer le reste.
-Les volumes sont appliqués via `Set-AudioDevice -Volume`, les défauts
-via `Set-AudioDevice -DefaultOnly`.
+Les défauts sont appliqués via `IPolicyConfig::SetDefaultEndpoint` (rôles
+console et multimédia), les volumes via
+`IAudioEndpointVolume::SetMasterVolumeLevelScalar` (sans toucher au mode
+muet). Un échec de volume n'annule pas le reste.
 
 Les routes par application sont restaurées par le moteur Rust
 (`app_routing/`, API interne `AudioPolicyConfig`) : chaque application
@@ -73,8 +75,7 @@ annuler le reste.
 ## Compatibilité
 
 Un profil exporté par l'application de référence v3.1 (ou par ce projet)
-s'importe tel quel, et réciproquement — le script et le format sont
-identiques. La section `applications` est ignorée par l'application de
-référence si un tel profil lui est rechargé (le routage par application
-y était géré séparément, au moment de la sauvegarde, par le module
-`winappaudiorouter`).
+s'importe tel quel, et réciproquement — le format est identique. La section
+`applications` est ignorée par l'application de référence si un tel profil
+lui est rechargé (le routage par application y était géré séparément, au
+moment de la sauvegarde, par le module `winappaudiorouter`).

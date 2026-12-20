@@ -6,35 +6,36 @@ How to actually work on this repo without breaking things. Project knowledge liv
 
 - **Work only inside this repository** — the user forbids going outside it. Treat everything else on the machine as read-only.
 - The app is Windows-only. All terminal commands below use **bash (Git Bash)** — POSIX syntax (`mv`/`rm`), not `move`/`del`.
+- The app is **100 % Rust**: native egui/eframe UI (`src-tauri/src/ui/`) and a COM/FFI audio engine. There is **no** `src/`, no `package.json`, no Node, no Tauri, no PowerShell script, no WebView.
 
 ## Build / test / deploy loop
 
 ```bash
-# Rust tests (app binary incl. the route CLI module, plus fakeaudio):
+# Rust tests (unit tests of the app binary + fakeaudio):
 cd src-tauri && cargo test
 
-# Frontend syntax check:
-node --check src/main.js
+# Clippy, zero-warning policy (matches CI):
+cargo clippy --all-targets -- -D warnings
 
 # Release build of the app (main exe only — fakeaudio is built separately, below):
-npm run tauri build
+cargo build --release --bin audio-config-manager
 
-# Test helper build (needed before the E2E tests):
-cd src-tauri && cargo build --release --bin fakeaudio
+# Test helper build (needed before the routing hardware tests):
+cargo build --release --bin fakeaudio
 
-# Deploy (no installer — bundle.targets is []): dist/ ships ONLY the main exe —
-# the route CLI is a subcommand of it, and fakeaudio.exe is a dev/test helper
-# that STAYS in target/release/. Never copy it into dist/.
+# Deploy (no installer): dist/ ships ONLY the main exe — the route CLI is a
+# subcommand of it, and fakeaudio.exe is a dev/test helper that STAYS in
+# target/release/. Never copy it into dist/.
 cp -f "src-tauri/target/release/audio-config-manager.exe" "dist/Audio Config Manager.exe"
 
 # Full release = ONE command (PowerShell): .\build-release.ps1 — stops running
 # instances, builds fakeaudio + main exe, copies only the main exe into dist/,
-# removes stale route.exe/fakeaudio.exe copies, verifies PE/GUI/embedded frontend.
+# removes stale route.exe/fakeaudio.exe copies, verifies PE/GUI, runs cargo test.
 ```
 
 ## CRITICAL: zombie-process trap (already caused real confusion)
 
-Windows keeps a process alive after its `.exe` is deleted/replaced, and then reports it as running from `D:\$RECYCLE.BIN\...` — these ghosts show the **old UI** and made the user think "nothing works / still the old look". The real `dist` exe was fine all along.
+Windows keeps a process alive after its `.exe` is deleted/replaced, and then reports it as running from `D:\$RECYCLE.BIN\...` — these ghosts show the **old app** and made the user think "nothing works / still the old look". The real `dist` exe was fine all along.
 
 **Always:**
 1. Close any running instance **before** copying over/replacing the exe.
@@ -68,39 +69,27 @@ Stop-Process  -Name 'Audio Config Manager', 'audio-config-manager' -Force -Error
 
 - **The shell intermittently wedges/times out** on network and process-listing commands. Mitigate:
   - Use short `timeout_seconds` and retry.
-  - Prefer writing small **script files** (`.mjs`, `.ps1`) over huge heredocs — heredocs get mangled by bash escaping, especially `$`/backticks/backslashes.
+  - Prefer writing small **script files** (`.ps1`) over huge heredocs — heredocs get mangled by bash escaping, especially `$`/backticks/backslashes.
   - When a `powershell -Command "..."` string is eating `$vars`, put the logic in a `.ps1` file instead.
-- PowerShell on this box is often Windows PowerShell 5.1: `Set-Content -Encoding UTF8` writes a **BOM**.
-- `route set` to an id outside the active device list is refused with `0x80070057` (E_INVALIDARG) — that's the OS guard, not a bug. A 0x80070032 refusal has only rarely appeared in remote sessions; don't chase it as a bug.
+- PowerShell on this box is often Windows PowerShell 5.1: `Set-Content -Encoding UTF8` writes a **BOM**. The Rust readers strip it.
+- `route set` to an id outside the active device list is refused with `0x80070057` (E_INVALIDARG) — that's the OS guard, not a bug. A 0x80070032 refusal can appear in remote sessions; don't chase it as a bug.
+- The first release build of the egui/wgpu stack takes a few minutes; later builds are incremental (~25 s).
 
-## Live verification (CDP) — how we actually test the real exe
+## Live verification of the real exe
 
-There is **no `ws` npm lib** installed, but Node ≥ 21 ships a **global `WebSocket`** (undici), so plain `.mjs` files can drive Chrome DevTools Protocol:
+Use the computer tools (launch the exe with `computer_launch_app`, read the window with `computer_get_window_state`, click with `computer_run_steps` using window-local screenshot pixels, close with the process id via `taskkill`). The window is 1120×840; the title bar is native and not part of the egui screenshot (870 px tall).
 
-```bash
-# 1. Launch the app detached with a debug port (use a unique port each run, e.g. 9229):
-#    put this in launch_debug.ps1:
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9229"
-Start-Process -FilePath ".\dist\Audio Config Manager.exe"
-
-# 2. In an .mjs probe:
-const list = await (await fetch("http://127.0.0.1:9229/json")).json();
-const page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-// then send {"id":n,"method":"Runtime.evaluate","params":{expression, returnByValue:true, awaitPromise:true}}
-```
-
-Patterns that work well:
-- Read DOM state (badge text, computed styles, class toggles) via `Runtime.evaluate`.
-- Drive the UI by `.click()` / `dispatchEvent(new Event("change",{bubbles:true}))`.
-- Confirm the auto-refresh by installing a `MutationObserver` that counts `addedNodes` on the list container and waiting ~10 s (HTML-length comparison can't distinguish a rebuild with identical content).
+- Sidebar navigation items (window-local pixels): Vue d'ensemble (84, 125), Profils (84, 176), Applications (96, 224), Paramètres (84, 274). A 300 ms pause between two clicks is needed.
+- Esc closes the preview modal; the backdrop click does too.
+- Screenshots for the README live in `docs/screens/` (`screenshot_out_file` on `computer_get_window_state`).
+- Never confirm a real restore/save that touches the user's audio configuration while verifying. The preview modal can be opened and closed safely (file "Restaurer" buttons → modal → Esc).
 - To change a route during a test, **always restore it afterward** (set back to system default) so you don't leave the user's audio configured differently. Verify the restore with a follow-up read.
 
 ## Route CLI (subcommand of the main exe) — quick sanity checks
 
 The CLI lives inside the main binary: `Audio Config Manager.exe route …`.
 Being a GUI-subsystem exe, it attaches the parent console (or allocates one)
-before printing, so output shows up in cmd/PowerShell. From a shell:
+before printing, so output shows up in cmd/PowerShell/Git Bash. From a shell:
 
 ```bash
 "./dist/Audio Config Manager.exe" route sessions          # ● = currently playing
@@ -109,39 +98,35 @@ before printing, so output shows up in cmd/PowerShell. From a shell:
 "./dist/Audio Config Manager.exe" route get <pid|name>
 ```
 
-## E2E tests (Applications view)
-
-Requires the fake audio process built first: `cargo build --release --bin fakeaudio`
-(the binary lands in `src-tauri/target/release/fakeaudio.exe`, where the suite
-expects it — it is NOT shipped in `dist/`).
+## Hardware tests (`--ignored`)
 
 ```bash
-# Backend E2E (set / clear / introuvable-guard) — hardware test:
+# Read-only profile engine test (export + preview + empty/missing restore), no side effects:
+cargo test --bin audio-config-manager -- --ignored live_profile_engine_round_trip
+
+# Routing round trip (plays a WAV in-process via winmm — no PowerShell):
+cargo test --bin audio-config-manager -- --ignored live_policy_round_trip
+
+# Backend E2E with fakeaudio (set / clear / introuvable-guard):
+cargo build --release --bin fakeaudio
 cargo test --bin audio-config-manager -- --ignored --nocapture e2e_apps_view_set_clear_missing
-
-# Frontend E2E (real UI set/clear + introuvable rendering via CDP):
-node e2e/apps-view.e2e.mjs
-
-# Watch E2E (INTRUSIVE: flips the default INPUT device ~3-5 s, restores it):
-node e2e/watch-devices.e2e.mjs
 ```
 
 Notes:
 - `fakeaudio` opens a real WASAPI render session so it shows up as an active audio app.
-- The E2E spawns its own app + fakeaudio and kills them in `finally`. If CDP says "unavailable", kill stale `Audio Config Manager`/`fakeaudio` processes first (they can hold the debug port).
 - The introuvable sub-test SKIPs when the machine has no disabled device (Windows refuses routing to off-list ids with 0x80070057).
-- `watch-devices.e2e.mjs` exercises the event-driven `IMMNotificationClient` watch (`app_routing/watch.rs`): real default-input flip → COM callback → `create_auto_backup` → `devices-changed` event, then restore. Everything (default device, `watchDevices` setting, test backup files) is restored/removed in `finally` — it prefers a VIRTUAL target (Voicemeeter) so nothing real is affected.
+- `live_profile_engine_round_trip` never changes the audio configuration (it uses an empty profile and a missing default).
 
 ## Golden rules for editing
 
 - Match existing conventions; verify a library is already used before adding one. Prefer raw FFI here — the project deliberately avoids pulling WASAPI crates.
-- When touching `src/app_routing/`: every policy/COM op must run through `with_apartment`, and remember the double-`Result` flattening (`with_apartment(move || { ... Ok(..) })?`).
-- Frontend commands: `invoke("name", { camelCaseArgs })`.
-- After editing: `cargo test` + `node --check src/main.js`, then rebuild + redeploy + live-verify, then clean up scratch files.
+- When touching `src-tauri/src/app_routing/`: every policy/COM op must run through `with_apartment`, and remember the double-`Result` flattening (`with_apartment(move || { ... Ok(..) })?`). Never call a `with_apartment` function inside another `with_apartment` closure.
+- UI: `ui/mod.rs` holds `AudioConfigApp` + `UiMsg`; long actions run in `std::thread` via `send_later` and return a `UiMsg` drained in `drain_messages`; `service.rs` has no egui dependency. Widgets in `ui/widgets.rs` are custom-painted (`painter` + `Sense::click`), so text drawn with `painter.text` does not appear in the accessibility tree — keep real `ui.label`s for accessibility where easy.
+- After editing: `cargo clippy --all-targets -- -D warnings` + `cargo test`, then rebuild (`.\build-release.ps1` or cargo + copy), relaunch and live-verify, then clean up scratch files and kill the test instance.
 - **Never** run `git commit`/`push` unless explicitly asked. Leave changes uncommitted otherwise.
 
 ## Useful reference files
 
-- `docs/ARCHITECTURE.md` — current architecture incl. routing engine + CLI.
+- `docs/ARCHITECTURE.md` — current architecture incl. UI, service layer, audio COM engine + CLI.
 - `docs/SCHEMA.md` — profile JSON schema (incl. `applications` section).
 - `memory.md` — the reverse-engineering facts (vtable slots, IIDs, device-id packing, COM init gotchas).
