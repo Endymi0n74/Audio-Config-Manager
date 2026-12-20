@@ -31,8 +31,8 @@ PowerShell, aucun WebView, aucun frontend HTML/CSS/JS.
 │                    (ffi · devices · sessions · profile_apps · │
 │                     watch · mod)                              │
 │  route_cli.rs    → CLI `route` (sous-commande de l'exe)       │
-│  updater.rs      → mise à jour GitHub (WinHTTP, contrôle PE/  │
-│                    version, remplacement, retour arrière)     │
+│  updater/        → mise à jour GitHub (WinHTTP, contrôle PE/ │
+│                    version, remplacement, retour arrière)       │
 │  logging.rs      → journal %APPDATA%\…\debug.log              │
 │  appearance.rs   → thème/accent système, Mica                 │
 │  main.rs         → eframe::run_native + options fenêtre       │
@@ -302,10 +302,13 @@ directement la route persistée via `set_app_route` (PID + flux +
 périphérique, ou `null` pour revenir au périphérique système), sans
 passer par un profil.
 
-## Mise à jour automatique (`updater.rs`)
+## Mise à jour automatique (`updater/`)
 
 En Rust pur, avec WinHTTP et `version.dll` en FFI direct (aucun crate ni
-PowerShell) :
+PowerShell). Le module est découpé en `mod.rs` (API publique, constantes,
+`UpdateInfo`), `http.rs` (transport WinHTTP), `verify.rs` (version, release,
+contrôle PE et version Windows), `install.rs` (remplacement, confirmation,
+retour arrière, nettoyage) et `tests.rs` (tests unitaires et réseau) :
 
 - **Vérification** : `check_latest` interroge `releases/latest` de l'API
   GitHub (délais réseau bornés, redirection refusée si l'URL finale n'est
