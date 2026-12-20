@@ -1,7 +1,7 @@
 # Audio Config Manager
 
 [![Build status](https://github.com/Endymi0n74/Audio-Config-Manager/actions/workflows/build.yml/badge.svg)](https://github.com/Endymi0n74/Audio-Config-Manager/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-2.0.1-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.1.0-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
 [![Download](https://img.shields.io/badge/Download-Windows-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
 
 [🇫🇷 Français](README.md) · **🇬🇧 English**
@@ -13,7 +13,7 @@ in **JSON profiles**.
 ## Version 2.x — 100 % Rust
 
 Version 2.0 is a **full rewrite of the application in Rust**.
-Version 2.0.1 adds automatic updates from GitHub.
+Versions 2.0.1 and later add automatic updates from GitHub.
 The interface is native (egui/eframe) and the audio engine talks directly
 to Windows COM/FFI.
 
