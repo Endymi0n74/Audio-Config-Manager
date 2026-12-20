@@ -1,7 +1,7 @@
 # Audio Config Manager
 
 [![Build status](https://github.com/Endymi0n74/Audio-Config-Manager/actions/workflows/build.yml/badge.svg)](https://github.com/Endymi0n74/Audio-Config-Manager/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-2.0.0-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.0.1-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
 [![Download](https://img.shields.io/badge/Download-Windows-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
 
 [🇫🇷 Français](README.md) · **🇬🇧 English**
@@ -10,9 +10,10 @@ Windows audio configuration management: default devices
 (output/input), volumes and **per-application audio routing**, saved
 in **JSON profiles**.
 
-## Version 2.0.0 — 100 % Rust
+## Version 2.x — 100 % Rust
 
 Version 2.0 is a **full rewrite of the application in Rust**.
+Version 2.0.1 adds automatic updates from GitHub.
 The interface is native (egui/eframe) and the audio engine talks directly
 to Windows COM/FFI.
 
@@ -42,6 +43,10 @@ still work.
   **directly in COM**.
 - **Settings**: profiles folder, backup before restore, save at startup,
   device watch, number of versions kept, interface theme.
+- **Automatic updates**: checks at startup for new versions published on
+  GitHub and offers to install them (Settings). The downloaded executable
+  is checked (PE structure and expected Windows version). The new version
+  must confirm its startup; otherwise the old one is restored automatically.
 - **Native interface**: Mica, light/dark theme (System / Light / Dark),
   system accent color, toasts, egui window with no external dependency.
 

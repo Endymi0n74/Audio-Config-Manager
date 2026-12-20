@@ -1,6 +1,6 @@
 [package]
 name = "audio-config-manager"
-version = "2.0.0"
+version = "2.0.1"
 description = "Sauvegarde et restauration de la configuration audio Windows"
 authors = ["Endymi0n74"]
 edition = "2021"

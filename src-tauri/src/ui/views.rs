@@ -53,7 +53,7 @@ fn header(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
         )
         .wrap(),
     );
-    ui.add_space(18.0);
+    ui.add_space(12.0);
 }
 
 /// État vide (carte centrée avec un message).
@@ -436,7 +436,7 @@ fn setting_row(
     let width = ui.available_width();
     let control_w = 380.0_f32.min(width * 0.5);
     let left_w = (width - control_w - 16.0).max(160.0);
-    ui.add_space(14.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(left_w, 46.0),
@@ -461,7 +461,7 @@ fn setting_row(
             |ui| add_control(ui),
         );
     });
-    ui.add_space(14.0);
+    ui.add_space(8.0);
 }
 
 fn row_divider(ui: &mut Ui, p: &Palette) {
@@ -932,7 +932,7 @@ impl AudioConfigApp {
             ui,
             &p,
             "Paramètres",
-            "Dossier des profils et comportement des sauvegardes automatiques.",
+            "Apparence, dossier des profils, sauvegardes automatiques et mises à jour.",
         );
         if let Some(error) = self.settings_error.clone() {
             widgets::status_bar(ui, &error, Tone::Error, &p);
@@ -945,7 +945,7 @@ impl AudioConfigApp {
             .fill(p.card)
             .stroke(Stroke::new(1.0, p.card_border))
             .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(20, 4));
+            .inner_margin(Margin::symmetric(20, 2));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             setting_row(
@@ -1073,7 +1073,7 @@ impl AudioConfigApp {
                 },
             );
         });
-        ui.add_space(14.0);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(self.busy == 0 && self.settings_error.is_none(), |ui| {
                 if widgets::button(ui, "Enregistrer", ButtonKind::Primary, &p).clicked() {
@@ -1091,15 +1091,78 @@ impl AudioConfigApp {
                 );
             }
         });
-        ui.add_space(18.0);
-        ui.label(
-            RichText::new(format!(
-                "Audio Config Manager · Version {}",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .font(theme::regular(12.5))
-            .color(p.secondary),
-        );
+        ui.add_space(10.0);
+        let mut check_update = false;
+        let mut install_update = false;
+        let update_frame = egui::Frame::new()
+            .fill(p.card)
+            .stroke(Stroke::new(1.0, p.card_border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(20, 2));
+        update_frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            setting_row(
+                ui,
+                &p,
+                "Mises à jour",
+                "Vérifie les nouvelles versions publiées sur GitHub et propose de les installer.",
+                |ui| {
+                    let busy = self.update.checking;
+                    let available = self.update.available.clone();
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if let Some(info) = available {
+                            if widgets::button(
+                                ui,
+                                &format!("Installer la version {}", info.version),
+                                ButtonKind::Primary,
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                install_update = true;
+                            }
+                        }
+                        if widgets::button(ui, "Vérifier", ButtonKind::Ghost, &p).clicked() {
+                            check_update = true;
+                        }
+                    });
+                    if busy {
+                        ui.spinner();
+                    }
+                },
+            );
+        });
+        ui.add_space(8.0);
+        // Version et résultat de la dernière vérification sur la même ligne
+        // quand ça tient (tout reste visible à la taille par défaut) ; un
+        // long message d'erreur passe à la ligne au lieu d'être coupé.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.label(
+                RichText::new(format!(
+                    "Audio Config Manager · Version {}",
+                    crate::updater::CURRENT_VERSION
+                ))
+                .font(theme::regular(12.5))
+                .color(p.secondary),
+            );
+            if let Some((text, tone)) = &self.update.status {
+                ui.add(
+                    Label::new(
+                        RichText::new(text)
+                            .font(theme::regular(12.5))
+                            .color(tone.color(&p)),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+        if check_update {
+            self.start_update_check(&ctx, true);
+        }
+        if install_update {
+            self.start_update_install(&ctx);
+        }
         if choose_folder {
             self.start_choose_folder(&ctx);
         }
@@ -1112,6 +1175,44 @@ impl AudioConfigApp {
             self.apply_theme_preference(&ctx);
             self.persist_theme(&ctx);
         }
+    }
+
+    /// Vérifie les mises à jour sur GitHub. `manual` = lancée par le bouton
+    /// « Vérifier » (les erreurs et le résultat « à jour » sont affichés) ;
+    /// au démarrage, la vérification est silencieuse en cas d'erreur.
+    pub(super) fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update.checking {
+            return;
+        }
+        self.update.checking = true;
+        if manual {
+            self.update.status =
+                Some(("Vérification des mises à jour…".to_string(), Tone::Neutral));
+        }
+        self.send_later(ctx, move || UiMsg::UpdateChecked {
+            manual,
+            result: crate::updater::check_latest(),
+        });
+    }
+
+    /// Télécharge et installe la mise à jour disponible, puis relance
+    /// l'application (le processus courant se remplace lui-même).
+    pub(super) fn start_update_install(&mut self, ctx: &egui::Context) {
+        if self.update.checking {
+            return;
+        }
+        let Some(info) = self.update.available.clone() else {
+            return;
+        };
+        self.update.checking = true;
+        self.update.status = Some((
+            format!("Téléchargement de la version {}…", info.version),
+            Tone::Neutral,
+        ));
+        self.send_later(ctx, move || match crate::updater::apply_update(&info) {
+            Err(e) => UiMsg::UpdateFailed(e),
+            Ok(never) => match never {},
+        });
     }
 
     /// Enregistre le thème choisi dans `settings.json` (les autres réglages

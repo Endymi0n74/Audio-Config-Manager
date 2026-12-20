@@ -89,6 +89,16 @@ pub(super) struct PreviewState {
     pub(super) result: Option<Result<PreviewResult, String>>,
 }
 
+/// État de la mise à jour automatique dans l'interface.
+#[derive(Default)]
+pub(super) struct UpdateState {
+    /// Mise à jour disponible (dernière vérification réussie).
+    pub(super) available: Option<crate::updater::UpdateInfo>,
+    /// Vérification ou installation en cours.
+    pub(super) checking: bool,
+    pub(super) status: Option<(String, Tone)>,
+}
+
 /// Notification éphémère (coin supérieur droit).
 pub(super) struct Toast {
     pub(super) text: String,
@@ -123,6 +133,11 @@ pub(super) enum UiMsg {
     SettingsSaved(Result<Settings, String>),
     ThemeSaved(Result<(), String>),
     AutoBackupDone(Result<String, String>),
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::updater::UpdateInfo>, String>,
+    },
+    UpdateFailed(String),
 }
 
 /// État complet de l'application egui.
@@ -152,6 +167,7 @@ pub struct AudioConfigApp {
     pub(super) settings_status: Option<(String, Tone)>,
     pub(super) status: Option<(String, Tone)>,
     pub(super) toasts: Vec<Toast>,
+    pub(super) update: UpdateState,
 }
 
 /// Icône de la fenêtre : PNG 128×128 embarqué dans l'exécutable.
@@ -264,6 +280,7 @@ impl AudioConfigApp {
             settings_status: None,
             status: None,
             toasts: Vec::new(),
+            update: UpdateState::default(),
         };
 
         app.refresh_overview(&ctx);
@@ -293,6 +310,9 @@ impl AudioConfigApp {
         }) {
             crate::logging::warn(&format!("watchDevices indisponible : {e}"));
         }
+
+        // Vérification silencieuse des mises à jour au démarrage.
+        app.start_update_check(&ctx, false);
 
         // Sauvegarde automatique au démarrage (autoSaveOnStart).
         if app.settings_error.is_none() && settings.auto_save_on_start {
@@ -523,8 +543,64 @@ impl AudioConfigApp {
                         crate::logging::warn(&format!("sauvegarde au démarrage impossible : {e}"));
                     }
                 },
+                UiMsg::UpdateChecked { manual, result } => {
+                    self.handle_update_checked(manual, result);
+                }
+                // `apply_update` ne revient qu'en cas d'échec (succès =
+                // relance de l'application et fin du processus courant).
+                UiMsg::UpdateFailed(error) => self.update_failed(error),
             }
         }
+    }
+
+    /// Résultat d'une vérification de mise à jour : met à jour le statut de
+    /// la vue Paramètres et prévient l'utilisateur (toast).
+    fn handle_update_checked(
+        &mut self,
+        manual: bool,
+        result: Result<Option<crate::updater::UpdateInfo>, String>,
+    ) {
+        self.update.checking = false;
+        match result {
+            Ok(Some(info)) => {
+                self.update.status = Some((
+                    format!("Version {} disponible.", info.version),
+                    Tone::Info,
+                ));
+                let toast = format!("Mise à jour {} disponible (Paramètres)", info.version);
+                self.update.available = Some(info);
+                self.push_toast(&toast, Tone::Info);
+            }
+            Ok(None) => {
+                self.update.available = None;
+                if manual {
+                    self.update.status = Some((
+                        format!(
+                            "Vous utilisez la dernière version ({}).",
+                            crate::updater::CURRENT_VERSION
+                        ),
+                        Tone::Success,
+                    ));
+                    self.push_toast("Application à jour", Tone::Success);
+                }
+            }
+            Err(e) => {
+                if manual {
+                    self.update_failed(e);
+                } else {
+                    crate::logging::warn(&format!(
+                        "vérification des mises à jour impossible : {e}"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Échec d'une vérification ou d'une installation : statut + toast.
+    fn update_failed(&mut self, error: String) {
+        self.update.checking = false;
+        self.update.status = Some((error.clone(), Tone::Error));
+        self.push_toast(&error, Tone::Error);
     }
 
     /// Change de vue et recharge ses données.
@@ -842,6 +918,7 @@ impl eframe::App for AudioConfigApp {
         }
         if self.view == View::Apps
             || self.busy > 0
+            || self.update.checking
             || !self.toasts.is_empty()
             || matches!(self.preview, Some(PreviewState { result: None, .. }))
         {
@@ -876,7 +953,13 @@ impl eframe::App for AudioConfigApp {
                 View::Overview => self.view_overview(ui),
                 View::Profiles => self.view_profiles(ui),
                 View::Apps => self.view_apps(ui),
-                View::Settings => self.view_settings(ui),
+                View::Settings => {
+                    // Défilement de secours si la fenêtre est plus basse que le
+                    // contenu (la taille par défaut affiche tout sans défiler).
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.view_settings(ui));
+                }
             });
 
         self.show_toasts(&ctx);

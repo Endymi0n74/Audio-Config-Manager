@@ -17,6 +17,7 @@ mod route_cli;
 mod service;
 mod settings;
 mod ui;
+mod updater;
 
 use eframe::egui;
 
@@ -31,6 +32,18 @@ fn main() {
         std::process::exit(route_cli::run(&args[1..]));
     }
 
+    // Supprime l'ancien exécutable resté après une mise à jour.
+    updater::cleanup_old_exe();
+
+    // Lancée par une mise à jour : la nouvelle instance doit confirmer son
+    // démarrage (une fois l'interface créée) via un jeton dans %TEMP%.
+    let confirm_token: Option<std::path::PathBuf> =
+        if args.first().map(String::as_str) == Some(updater::CONFIRM_ARG) {
+            args.get(1).map(std::path::PathBuf::from)
+        } else {
+            None
+        };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Audio Config Manager")
@@ -44,9 +57,18 @@ fn main() {
     if let Err(error) = eframe::run_native(
         "Audio Config Manager",
         options,
-        Box::new(|cc| Ok(Box::new(ui::AudioConfigApp::new(cc)))),
+        Box::new(move |cc| {
+            let app = ui::AudioConfigApp::new(cc);
+            if let Some(token) = confirm_token {
+                updater::write_confirmation(&token);
+            }
+            Ok(Box::new(app))
+        }),
     ) {
         logging::warn(&format!("lancement de l'interface impossible : {error}"));
+        // Code de sortie non nul : la mise à jour automatique détecte ainsi
+        // une nouvelle version qui ne démarre pas et revient à l'ancienne.
+        std::process::exit(1);
     }
 }
 
