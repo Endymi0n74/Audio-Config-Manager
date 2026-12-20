@@ -63,6 +63,11 @@ page [Releases](https://github.com/Endymi0n74/Audio-Config-Manager/releases)
 — Windows 10/11 uniquement. Chaque release est buildée et publiée
 automatiquement par GitHub Actions.
 
+> La version 2.0.0 publiée avant l'ajout de la mise à jour automatique ne
+> peut pas se mettre à jour elle-même. Téléchargez la 2.0.1 (ou plus) pour
+> en bénéficier : les versions suivantes se mettront à jour depuis
+> Paramètres → Mises à jour.
+
 ## Technologies
 
 | Élément | Choix |

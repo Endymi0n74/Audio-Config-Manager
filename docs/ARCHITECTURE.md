@@ -31,6 +31,8 @@ PowerShell, aucun WebView, aucun frontend HTML/CSS/JS.
 │                    (ffi · devices · sessions · profile_apps · │
 │                     watch · mod)                              │
 │  route_cli.rs    → CLI `route` (sous-commande de l'exe)       │
+│  updater.rs      → mise à jour GitHub (WinHTTP, contrôle PE/  │
+│                    version, remplacement, retour arrière)     │
 │  logging.rs      → journal %APPDATA%\…\debug.log              │
 │  appearance.rs   → thème/accent système, Mica                 │
 │  main.rs         → eframe::run_native + options fenêtre       │
@@ -300,6 +302,33 @@ directement la route persistée via `set_app_route` (PID + flux +
 périphérique, ou `null` pour revenir au périphérique système), sans
 passer par un profil.
 
+## Mise à jour automatique (`updater.rs`)
+
+En Rust pur, avec WinHTTP et `version.dll` en FFI direct (aucun crate ni
+PowerShell) :
+
+- **Vérification** : `check_latest` interroge `releases/latest` de l'API
+  GitHub (délais réseau bornés, redirection refusée si l'URL finale n'est
+  pas en `https://`) et compare le tag à `CARGO_PKG_VERSION`. Lancée au
+  démarrage (silencieuse en cas d'erreur) et par le bouton « Vérifier »
+  de Paramètres. Un toast prévient quand une version est disponible.
+- **Téléchargement et contrôle** : l'exécutable de la release est écrit
+  dans `*.new.exe` à côté de l'appli, puis contrôlé : structure PE
+  (`MZ`, `PE\0\0`, subsystem GUI) et version fichier Windows
+  (`VS_FIXEDFILEINFO`) égale à la version attendue.
+- **Installation** : l'ancien exe est renommé `*.old.exe` (autorisé même
+  en cours d'exécution), le nouveau prend sa place par renommage atomique.
+- **Confirmation et retour arrière** : la nouvelle instance est lancée
+  avec `--update-confirm <jeton>` et écrit sa version dans ce jeton dans
+  `%TEMP%` après avoir créé son interface. L'ancien processus attend la
+  confirmation (15 s max) : sans elle (lancement impossible, arrêt,
+  blocage, mauvaise version), il arrête la nouvelle instance, remet
+  l'ancien exe en place et affiche l'erreur. La nouvelle instance
+  supprime `*.old.exe` 20 s après son démarrage.
+- **Interface** : état groupé dans `UpdateState` (`ui/mod.rs` : version
+  disponible, vérification en cours, statut) ; la vue Paramètres affiche
+  la section « Mises à jour » (Vérifier / Installer la version X).
+
 ## CLI de débogage (sous-commande `route` du binaire principal)
 
 La CLI de routage par application est une **sous-commande de l'exécutable
@@ -332,6 +361,14 @@ emporte la CLI, donc rien à distribuer en plus.
   (lance `fakeaudio.exe`, vérifie la session, set/clear/route introuvable).
   Le helper `src/bin/fakeaudio.rs` → `target/release/fakeaudio.exe` n'est
   pas livré dans `dist/`.
+- **Tests réels de la mise à jour** (`#[ignore]`, réseau) :
+  `live_check_latest_reaches_github` (API GitHub),
+  `live_download_and_version_check` (télécharge la release v2.0.0 et
+  contrôle sa version) et `live_update_replaces_running_exe_and_relaunches`
+  (remplace un exe en cours d'exécution par l'exe local, lance la nouvelle
+  instance avec `--update-confirm` et attend le jeton ; la fenêtre s'ouvre
+  brièvement). Ce dernier exige `cargo build --bin audio-config-manager`
+  au préalable.
 
 Contrainte matérielle constatée : Windows **refuse** de router par
 application vers un identifiant hors liste active (0x80070057, vérifié pour

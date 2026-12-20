@@ -98,6 +98,25 @@ cargo test --bin audio-config-manager -- --ignored e2e_apps_view_set_clear_missi
 - `e2e_apps_view_set_clear_missing` : nécessite `fakeaudio.exe` compilé
   (`cargo build --release --bin fakeaudio`).
 
+Tests réels de la mise à jour (réseau, ignorés par défaut) :
+
+```powershell
+cargo test --bin audio-config-manager -- --ignored live_check_latest_reaches_github
+cargo test --bin audio-config-manager -- --ignored live_download_and_version_check
+cargo build --bin audio-config-manager   # prérequis du test suivant
+cargo test --bin audio-config-manager -- --ignored live_update_replaces_running_exe_and_relaunches
+```
+
+- `live_check_latest_reaches_github` : interroge l'API GitHub (aucun
+  téléchargement).
+- `live_download_and_version_check` : télécharge l'exe de la release
+  v2.0.0 et vérifie sa version Windows (2.0.0 acceptée, autre refusée).
+- `live_update_replaces_running_exe_and_relaunches` : dans un dossier
+  temporaire, remplace un exe en cours d'exécution par l'exe local
+  (`target\debug\audio-config-manager.exe`), lance la nouvelle instance
+  avec `--update-confirm` et attend le jeton ; la fenêtre s'ouvre
+  brièvement puis le test la ferme.
+
 ## CI
 
 `.github/workflows/build.yml` tourne sur `windows-latest` : installe
