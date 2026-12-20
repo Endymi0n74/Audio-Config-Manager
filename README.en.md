@@ -60,7 +60,7 @@ Windows 10/11 only. Each release is built and published automatically by
 GitHub Actions.
 
 > The 2.0.0 release, published before automatic updates were added, cannot
-> update itself. Download 2.0.1 (or later) to get updates: later versions
+> update itself. Download 2.1.0 (or later) to get updates: later versions
 > update themselves from Settings → Mises à jour.
 
 ## Technologies

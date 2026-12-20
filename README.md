@@ -64,7 +64,7 @@ page [Releases](https://github.com/Endymi0n74/Audio-Config-Manager/releases)
 automatiquement par GitHub Actions.
 
 > La version 2.0.0 publiée avant l'ajout de la mise à jour automatique ne
-> peut pas se mettre à jour elle-même. Téléchargez la 2.0.1 (ou plus) pour
+> peut pas se mettre à jour elle-même. Téléchargez la 2.1.0 (ou plus) pour
 > en bénéficier : les versions suivantes se mettront à jour depuis
 > Paramètres → Mises à jour.
 
