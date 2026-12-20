@@ -1,6 +1,7 @@
 # Audio Config Manager
 
 [![Build status](https://github.com/Endymi0n74/Audio-Config-Manager/actions/workflows/build.yml/badge.svg)](https://github.com/Endymi0n74/Audio-Config-Manager/actions/workflows/build.yml)
+[![Version](https://img.shields.io/badge/version-2.0.0-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
 [![Télécharger](https://img.shields.io/badge/T%C3%A9l%C3%A9charger-Windows-2ea44f?style=flat-square)](https://github.com/Endymi0n74/Audio-Config-Manager/releases/latest)
 
 **🇫🇷 Français** · [🇬🇧 English](README.en.md)
@@ -9,28 +10,43 @@ Gestion de la configuration audio Windows : périphériques par défaut
 (sortie/entrée), volumes et **routage audio par application**, sauvegardés
 dans des **profils JSON**.
 
-Application **100 % Rust** : interface native (egui/eframe), moteur audio
-en COM/FFI direct — aucun PowerShell, aucun WebView, aucun navigateur
-intégré.
+## Version 2.0.0 — 100 % Rust
+
+La version 2.0 est une **réécriture complète en Rust** de l'application.
+L'interface est native (egui/eframe) et le moteur audio parle directement
+au COM/FFI de Windows.
+
+- **Plus de Tauri, plus de WebView, plus de HTML/CSS/JS.**
+- **Plus de PowerShell, plus de Node.js.**
+- Un seul exécutable portable, sans runtime à installer.
+
+La version 1.x reposait sur Tauri et un frontend web. La logique métier et
+le format des profils (JSON v3.1) sont conservés : les profils créés avec
+la version 1.x restent compatibles.
 
 ![Vue d'ensemble](docs/screens/overview.png)
 
 ## Fonctionnalités
 
 - **Profils** : sauvegarde et restauration des périphériques par défaut
-  (sortie/entrée) et des volumes ; aperçu avant restauration ; import/export
-  JSON ; sauvegardes automatiques (avant restauration, au démarrage, sur
-  changement de périphérique) avec rétention. La détection des changements
-  est **event-native** (`IMMNotificationClient`, abonnement COM) : zéro
+  (sortie/entrée) et des volumes ; aperçu avant restauration (périphérique
+  introuvable signalé) ; import/export JSON ; sauvegardes automatiques
+  (avant restauration, au démarrage, sur changement de périphérique) avec
+  rétention configurable. La détection des changements de périphérique est
+  **event-native** (`IMMNotificationClient`, abonnement COM) : zéro
   processus d'arrière-plan, détection instantanée.
-- **Routage par application** : choisis le périphérique de sortie et
-  d'entrée de chaque application (ex. *Xbox → une autre carte son*), via
-  l'API interne de Windows (`AudioPolicyConfig`).
-- **Vue d'ensemble** : défauts, volumes et compteurs de périphériques lus
-  **directement en COM** en ~10 ms.
-- **Interface native** : Mica, thème clair/sombre automatique ou forcé
-  (Système / Clair / Sombre dans Paramètres), couleur d'accent système,
-  fenêtre egui sans dépendance externe.
+- **Routage par application** : liste des applications audio actives
+  (badge « En lecture »), choix du périphérique de sortie et d'entrée de
+  chaque application, via l'API interne de Windows (`AudioPolicyConfig`).
+  Les routes sont enregistrées dans les profils et restaurées avec eux.
+- **Vue d'ensemble** : périphériques par défaut, volumes et compteurs de
+  périphériques lus **directement en COM**.
+- **Paramètres** : dossier des profils, sauvegarde avant restauration,
+  sauvegarde au démarrage, veille des périphériques, nombre de versions
+  conservées, thème de l'interface.
+- **Interface native** : Mica, thème clair/sombre (Système / Clair /
+  Sombre), couleur d'accent système, notifications, fenêtre egui sans
+  dépendance externe.
 
 ![Applications](docs/screens/apps.png)
 
@@ -41,19 +57,65 @@ page [Releases](https://github.com/Endymi0n74/Audio-Config-Manager/releases)
 — Windows 10/11 uniquement. Chaque release est buildée et publiée
 automatiquement par GitHub Actions.
 
+## Technologies
+
+| Élément | Choix |
+|---|---|
+| Langage | Rust (édition 2021, `rust-version = 1.95`) |
+| Interface | egui / eframe 0.38, rendu wgpu |
+| Moteur audio | COM/WASAPI et `AudioPolicyConfig` en FFI direct (aucun crate Windows externe) |
+| Dialogues fichiers | `rfd` |
+| Fond de fenêtre | `window-vibrancy` (Mica, Windows 11) |
+
+Configuration stockée dans `%APPDATA%\Audio Config Manager\`
+(`settings.json`, journal `debug.log`). Les profils sont des fichiers JSON
+v3.1 dans le dossier choisi (par défaut `Documents\Audio Profiles`).
+
 ## Compiler
 
-Windows uniquement, avec [Rust](https://rustup.rs/) 1.95+ :
+Windows uniquement, avec [Rust](https://rustup.rs/) 1.95+ (cible MSVC) et
+les outils de build Visual Studio :
 
 ```powershell
 cd src-tauri
-cargo run --release       # développement
+cargo run --release --bin audio-config-manager   # développement
 cd ..
-.\build-release.ps1       # build release — une seule commande
+.\build-release.ps1                              # build release — une seule commande
 ```
 
-La CLI de débogage du routage est une sous-commande du binaire principal :
-`"Audio Config Manager.exe" route sessions|devices|get|set`.
+Le script de release compile l'exécutable, le copie dans `dist\`, vérifie
+qu'il est bien un exécutable GUI et lance les tests Rust.
+
+Tests et lint :
+
+```powershell
+cd src-tauri
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+Des tests matériels optionnels (`--ignored`) vérifient les profils et le
+routage sur la machine réelle ; voir [docs/BUILD.md](docs/BUILD.md).
+
+## CLI de débogage du routage
+
+La CLI `route` est une sous-commande du binaire principal :
+
+```powershell
+"Audio Config Manager.exe" route sessions
+"Audio Config Manager.exe" route devices [output|input]
+"Audio Config Manager.exe" route get <pid|nom>
+"Audio Config Manager.exe" route set <pid|nom> <output|input> <périphérique|system>
+```
+
+## Limitations connues
+
+- Le routage par application ne peut pas être enregistré de façon
+  persistante en session distante (RDP / audio redirigé) : Windows renvoie
+  une erreur que l'application signale. En session locale, la route
+  s'applique comme dans les paramètres Windows.
+- Windows refuse de router une application vers un périphérique qui n'est
+  pas actif (désactivé ou débranché).
 
 ## Documentation
 
